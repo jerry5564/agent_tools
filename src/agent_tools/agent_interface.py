@@ -1,0 +1,130 @@
+"""Agent-ready tool schemas (OpenAI / DeepAgents / LangChain) and unified dispatcher."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from .common import ConvertOptions
+from .doc2md import doc_to_markdown
+from .docx2md import docx_to_markdown
+from .pdf2md import pdf_to_markdown
+
+
+def get_tool_schemas() -> list[dict[str, Any]]:
+    """Return OpenAI-compatible function calling tool definitions for AI Agents."""
+    common_props: dict[str, Any] = {
+        "file_path": {
+            "type": "string",
+            "description": "Absolute or relative path to the input document file.",
+        },
+        "preserve_tables": {
+            "type": "boolean",
+            "description": "Whether to reconstruct tables as GitHub-Flavored Markdown tables.",
+            "default": True,
+        },
+    }
+
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": "pdf_to_markdown",
+                "description": (
+                    "Convert a PDF file to structured Markdown using a pure-Python zero-dependency parser. "
+                    "Returns markdown text, page_count, metadata, and warnings (e.g. if scanned pages need OCR)."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        **common_props,
+                        "include_page_breaks": {
+                            "type": "boolean",
+                            "description": "Insert '---' page separators between PDF pages.",
+                            "default": False,
+                        },
+                        "strip_headers_footers": {
+                            "type": "boolean",
+                            "description": "Automatically strip repeated running headers/footers on multi-page PDFs.",
+                            "default": True,
+                        },
+                        "max_pages": {
+                            "type": "integer",
+                            "description": "Optional limit on maximum number of pages to parse.",
+                        },
+                    },
+                    "required": ["file_path"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "docx_to_markdown",
+                "description": (
+                    "Convert a Microsoft Word (.docx) file to structured Markdown preserving headings, "
+                    "lists, tables (including merged cells), hyperlinks, footnotes, and inline styles."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        **common_props,
+                        "extract_images": {
+                            "type": "boolean",
+                            "description": "Extract embedded images to image_output_dir.",
+                            "default": False,
+                        },
+                        "image_output_dir": {
+                            "type": "string",
+                            "description": "Directory to save extracted images when extract_images is true.",
+                        },
+                    },
+                    "required": ["file_path"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "doc_to_markdown",
+                "description": (
+                    "Convert a legacy Microsoft Word (.doc) binary file (OLE2 MS-DOC, plus RTF/HTML/DOCX fallback) "
+                    "to structured Markdown with zero external dependencies."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": common_props,
+                    "required": ["file_path"],
+                },
+            },
+        },
+    ]
+
+
+def dispatch_tool_call(tool_name: str, arguments: dict[str, Any] | str) -> dict[str, Any]:
+    """Execute a tool call by name and return a JSON-serializable result dictionary."""
+    if isinstance(arguments, str):
+        args = json.loads(arguments)
+    else:
+        args = dict(arguments)
+
+    file_path = args.get("file_path")
+    if not file_path:
+        raise ValueError("Missing required argument: 'file_path'")
+
+    options = ConvertOptions(
+        extract_images=bool(args.get("extract_images", False)),
+        image_output_dir=args.get("image_output_dir"),
+        include_page_breaks=bool(args.get("include_page_breaks", False)),
+        strip_headers_footers=bool(args.get("strip_headers_footers", True)),
+        max_pages=args.get("max_pages"),
+        preserve_tables=bool(args.get("preserve_tables", True)),
+    )
+
+    if tool_name == "pdf_to_markdown":
+        return pdf_to_markdown(file_path, options=options).to_dict()
+    if tool_name == "docx_to_markdown":
+        return docx_to_markdown(file_path, options=options).to_dict()
+    if tool_name == "doc_to_markdown":
+        return doc_to_markdown(file_path, options=options).to_dict()
+    raise ValueError(f"Unknown tool name: {tool_name!r}")

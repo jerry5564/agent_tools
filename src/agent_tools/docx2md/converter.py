@@ -1,0 +1,645 @@
+"""Pure-Python OOXML (.docx) to Markdown converter using only stdlib zipfile + ElementTree."""
+
+from __future__ import annotations
+
+import io
+import re
+import xml.etree.ElementTree as ET
+import zipfile
+from pathlib import Path
+from typing import Any
+
+from ..common import (
+    ConvertOptions,
+    ConvertResult,
+    clean_markdown,
+    format_markdown_table,
+    read_input_bytes,
+)
+
+_W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+_R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+_A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
+_PIC_NS = "http://schemas.openxmlformats.org/drawingml/2006/picture"
+_WP_NS = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+_DC_NS = "http://purl.org/dc/elements/1.1/"
+
+W = f"{{{_W_NS}}}"
+R = f"{{{_R_NS}}}"
+A = f"{{{_A_NS}}}"
+WP = f"{{{_WP_NS}}}"
+DC = f"{{{_DC_NS}}}"
+
+_MONO_FONTS = frozenset(
+    {
+        "consolas",
+        "courier",
+        "courier new",
+        "menlo",
+        "monaco",
+        "fira code",
+        "jetbrains mono",
+        "source code pro",
+        "dejavu sans mono",
+        "liberation mono",
+        "ubuntu mono",
+        "cascadia code",
+        "cascadia mono",
+    }
+)
+
+
+def _attr(elem: ET.Element | None, name: str) -> str | None:
+    if elem is None:
+        return None
+    return elem.attrib.get(f"{W}{name}") or elem.attrib.get(name)
+
+
+def _bool_prop(parent: ET.Element | None, tag: str) -> bool:
+    if parent is None:
+        return False
+    el = parent.find(f"{W}{tag}")
+    if el is None:
+        return False
+    val = _attr(el, "val")
+    return val not in ("0", "false", "False", "off")
+
+
+class _DocxContext:
+    def __init__(self, zf: zipfile.ZipFile, options: ConvertOptions):
+        self.zf = zf
+        self.options = options
+        self.rels: dict[str, tuple[str, str]] = {}  # rId -> (target, target_mode)
+        self.styles: dict[str, dict[str, Any]] = {}  # styleId -> {name, outline_lvl, is_code, is_quote, based_on}
+        self.num_to_abstract: dict[str, str] = {}  # numId -> abstractNumId
+        self.abstract_levels: dict[str, dict[int, str]] = {}  # abstractNumId -> {ilvl: numFmt}
+        self.footnotes: dict[str, str] = {}
+        self.endnotes: dict[str, str] = {}
+        self.list_counters: dict[tuple[str, int], int] = {}
+        self.extracted_images: list[str] = []
+        self.warnings: list[str] = []
+        self._load_all()
+
+    def _read_xml(self, name: str) -> ET.Element | None:
+        try:
+            raw = self.zf.read(name)
+        except KeyError:
+            return None
+        try:
+            return ET.fromstring(raw)
+        except ET.ParseError:
+            return None
+
+    def _load_all(self) -> None:
+        self._load_rels()
+        self._load_styles()
+        self._load_numbering()
+        self._load_notes("word/footnotes.xml", self.footnotes, "footnote")
+        self._load_notes("word/endnotes.xml", self.endnotes, "endnote")
+
+    def _load_rels(self) -> None:
+        root = self._read_xml("word/_rels/document.xml.rels")
+        if root is None:
+            return
+        for rel in root:
+            rid = rel.attrib.get("Id")
+            target = rel.attrib.get("Target", "")
+            mode = rel.attrib.get("TargetMode", "")
+            if rid:
+                self.rels[rid] = (target, mode)
+
+    def _load_styles(self) -> None:
+        root = self._read_xml("word/styles.xml")
+        if root is None:
+            return
+        for st in root.findall(f"{W}style"):
+            sid = _attr(st, "styleId")
+            if not sid:
+                continue
+            name_el = st.find(f"{W}name")
+            sname = _attr(name_el, "val") or sid
+            based_el = st.find(f"{W}basedOn")
+            based_on = _attr(based_el, "val")
+
+            outline_lvl: int | None = None
+            ppr = st.find(f"{W}pPr")
+            if ppr is not None:
+                ol = ppr.find(f"{W}outlineLvl")
+                if ol is not None:
+                    val = _attr(ol, "val")
+                    if val is not None and val.isdigit():
+                        outline_lvl = int(val) + 1  # 0-based -> H1..H6
+
+            lower = f"{sid} {sname}".lower()
+            is_code = any(k in lower for k in ("code", "verbatim", "preformatted", "listing", "代码"))
+            is_quote = any(k in lower for k in ("quote", "blockquote", "引用"))
+
+            style_num_id: str | None = None
+            style_ilvl: int = 0
+            if ppr is not None:
+                snp = ppr.find(f"{W}numPr")
+                if snp is not None:
+                    style_num_id = _attr(snp.find(f"{W}numId"), "val")
+                    style_ilvl = int(_attr(snp.find(f"{W}ilvl"), "val") or "0")
+
+            self.styles[sid] = {
+                "name": sname,
+                "outline_lvl": outline_lvl,
+                "is_code": is_code,
+                "is_quote": is_quote,
+                "based_on": based_on,
+                "num_id": style_num_id,
+                "ilvl": style_ilvl,
+            }
+
+    def _load_numbering(self) -> None:
+        root = self._read_xml("word/numbering.xml")
+        if root is None:
+            return
+        for ab in root.findall(f"{W}abstractNum"):
+            ab_id = _attr(ab, "abstractNumId")
+            if not ab_id:
+                continue
+            levels: dict[int, str] = {}
+            for lvl in ab.findall(f"{W}lvl"):
+                ilvl_s = _attr(lvl, "ilvl")
+                if ilvl_s is None or not ilvl_s.isdigit():
+                    continue
+                nfmt_el = lvl.find(f"{W}numFmt")
+                nfmt = _attr(nfmt_el, "val") or "bullet"
+                levels[int(ilvl_s)] = nfmt
+            self.abstract_levels[ab_id] = levels
+
+        for num in root.findall(f"{W}num"):
+            num_id = _attr(num, "numId")
+            ab_ref = num.find(f"{W}abstractNumId")
+            ab_id = _attr(ab_ref, "val")
+            if num_id and ab_id:
+                self.num_to_abstract[num_id] = ab_id
+
+    def _load_notes(self, path: str, target: dict[str, str], tag: str) -> None:
+        root = self._read_xml(path)
+        if root is None:
+            return
+        for note in root.findall(f"{W}{tag}"):
+            nid = _attr(note, "id")
+            ntype = _attr(note, "type")
+            if not nid or ntype in ("separator", "continuationSeparator"):
+                continue
+            parts = []
+            for p in note.findall(f"{W}p"):
+                txt = self.render_paragraph_inline(p).strip()
+                if txt:
+                    parts.append(txt)
+            if parts:
+                target[nid] = " ".join(parts)
+
+    def get_metadata(self) -> dict[str, str]:
+        meta: dict[str, str] = {}
+        root = self._read_xml("docProps/core.xml")
+        if root is None:
+            return meta
+        for field_name in ("title", "creator", "subject", "description"):
+            el = root.find(f"{DC}{field_name}")
+            if el is not None and el.text and el.text.strip():
+                key = "author" if field_name == "creator" else field_name
+                meta[key] = el.text.strip()
+        return meta
+
+    def get_heading_level(self, p: ET.Element, style_id: str | None) -> int:
+        # 1. Direct outlineLvl on paragraph
+        ppr = p.find(f"{W}pPr")
+        if ppr is not None:
+            ol = ppr.find(f"{W}outlineLvl")
+            if ol is not None:
+                val = _attr(ol, "val")
+                if val is not None and val.isdigit():
+                    lvl = int(val) + 1
+                    if 1 <= lvl <= 6:
+                        return lvl
+
+        # 2. Style name / inherited outlineLvl
+        cur = style_id
+        seen: set[str] = set()
+        while cur and cur not in seen:
+            seen.add(cur)
+            st = self.styles.get(cur)
+            if st is None:
+                m = re.match(r"^(?:heading|标题)\s*(\d)$", cur, re.I)
+                if m:
+                    return min(6, int(m.group(1)))
+                break
+            if st["outline_lvl"] is not None and 1 <= st["outline_lvl"] <= 6:
+                return st["outline_lvl"]
+            sname = st["name"]
+            m = re.match(r"^(?:heading|标题)\s*(\d)$", sname, re.I)
+            if m:
+                return min(6, int(m.group(1)))
+            if sname.lower() in ("title", "文档标题"):
+                return 1
+            if sname.lower() in ("subtitle", "副标题"):
+                return 2
+            cur = st["based_on"]
+        return 0
+
+    def is_code_style(self, style_id: str | None) -> bool:
+        cur = style_id
+        seen: set[str] = set()
+        while cur and cur not in seen:
+            seen.add(cur)
+            st = self.styles.get(cur)
+            if not st:
+                break
+            if st["is_code"]:
+                return True
+            cur = st["based_on"]
+        return False
+
+    def is_quote_style(self, style_id: str | None) -> bool:
+        cur = style_id
+        seen: set[str] = set()
+        while cur and cur not in seen:
+            seen.add(cur)
+            st = self.styles.get(cur)
+            if not st:
+                break
+            if st["is_quote"]:
+                return True
+            cur = st["based_on"]
+        return False
+
+    def get_list_info(self, p: ET.Element, style_id: str | None = None) -> tuple[str, int, bool] | None:
+        """Return (numId, ilvl, is_ordered) if paragraph is a list item."""
+        num_id: str | None = None
+        ilvl = 0
+        ppr = p.find(f"{W}pPr")
+        if ppr is not None:
+            num_pr = ppr.find(f"{W}numPr")
+            if num_pr is not None:
+                num_id = _attr(num_pr.find(f"{W}numId"), "val")
+                ilvl = int(_attr(num_pr.find(f"{W}ilvl"), "val") or "0")
+
+        if not num_id and style_id:
+            cur: str | None = style_id
+            seen: set[str] = set()
+            while cur and cur not in seen:
+                seen.add(cur)
+                st = self.styles.get(cur)
+                if not st:
+                    break
+                if st.get("num_id"):
+                    num_id = st["num_id"]
+                    ilvl = int(st.get("ilvl", 0))
+                    break
+                sname_l = st["name"].lower()
+                if "list bullet" in sname_l:
+                    return f"style:{cur}", 0, False
+                if "list number" in sname_l:
+                    return f"style:{cur}", 0, True
+                cur = st["based_on"]
+
+        if not num_id or num_id == "0":
+            return None
+        ab_id = self.num_to_abstract.get(num_id)
+        nfmt = self.abstract_levels.get(ab_id or "", {}).get(ilvl, "bullet")
+        is_ordered = nfmt not in ("bullet", "none", "")
+        return num_id, ilvl, is_ordered
+
+    def _extract_drawing(self, elem: ET.Element) -> str:
+        """Extract image reference or save image file if extract_images is enabled."""
+        blip = elem.find(f".//{A}blip")
+        if blip is None:
+            return ""
+        embed_id = blip.attrib.get(f"{R}embed") or blip.attrib.get(f"{R}link")
+        if not embed_id or embed_id not in self.rels:
+            return ""
+        target, _mode = self.rels[embed_id]
+        doc_pr = elem.find(f".//{WP}docPr")
+        alt = ""
+        if doc_pr is not None:
+            alt = (doc_pr.attrib.get("descr") or doc_pr.attrib.get("name") or "").strip()
+
+        zip_member = target.lstrip("/")
+        if not zip_member.startswith("word/"):
+            zip_member = f"word/{zip_member}"
+
+        if self.options.extract_images and self.options.image_output_dir:
+            out_dir = Path(self.options.image_output_dir)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            img_name = Path(zip_member).name
+            out_path = out_dir / img_name
+            try:
+                out_path.write_bytes(self.zf.read(zip_member))
+                self.extracted_images.append(str(out_path))
+                return f"![{alt or img_name}]({out_path.name})"
+            except KeyError:
+                pass
+        return f"![{alt or Path(zip_member).name}]({zip_member})"
+
+    def _render_run(self, r: ET.Element, suppress_format: bool = False) -> str:
+        rpr = r.find(f"{W}rPr")
+        bold = _bool_prop(rpr, "b") or _bool_prop(rpr, "bCs")
+        italic = _bool_prop(rpr, "i") or _bool_prop(rpr, "iCs")
+        strike = _bool_prop(rpr, "strike") or _bool_prop(rpr, "dstrike")
+        is_mono = False
+        if rpr is not None:
+            rfonts = rpr.find(f"{W}rFonts")
+            if rfonts is not None:
+                for attr_k in ("ascii", "hAnsi", "cs"):
+                    fname = _attr(rfonts, attr_k)
+                    if fname and fname.lower() in _MONO_FONTS:
+                        is_mono = True
+                        break
+
+        parts: list[str] = []
+        for child in r:
+            tag = child.tag
+            if tag == f"{W}t":
+                if child.text:
+                    parts.append(child.text)
+            elif tag == f"{W}tab":
+                parts.append("    ")
+            elif tag in (f"{W}br", f"{W}cr"):
+                parts.append("\n")
+            elif tag == f"{W}drawing":
+                img_md = self._extract_drawing(child)
+                if img_md:
+                    parts.append(img_md)
+            elif tag == f"{W}footnoteReference":
+                fid = _attr(child, "id")
+                if fid and fid in self.footnotes:
+                    parts.append(f"[^{fid}]")
+            elif tag == f"{W}endnoteReference":
+                eid = _attr(child, "id")
+                if eid and eid in self.endnotes:
+                    parts.append(f"[^e{eid}]")
+
+        text = "".join(parts)
+        if not text:
+            return ""
+        if suppress_format or not text.strip():
+            return text
+
+        # Preserve leading/trailing spaces outside Markdown emphasis markers
+        lead = text[: len(text) - len(text.lstrip(" "))]
+        trail = text[len(text.rstrip(" ")) :]
+        core = text.strip(" ")
+        if not core:
+            return text
+
+        if is_mono and "`" not in core and "\n" not in core:
+            core = f"`{core}`"
+        else:
+            if bold and italic:
+                core = f"***{core}***"
+            elif bold:
+                core = f"**{core}**"
+            elif italic:
+                core = f"*{core}*"
+            if strike:
+                core = f"~~{core}~~"
+        return f"{lead}{core}{trail}"
+
+    def render_paragraph_inline(self, p: ET.Element, suppress_format: bool = False) -> str:
+        parts: list[str] = []
+        # Track simple HYPERLINK fields (<w:fldChar begin> ... <w:instrText> ... <w:fldChar separate> ... <w:fldChar end>)
+        in_field = False
+        field_phase = ""
+        field_instr = ""
+        field_text: list[str] = []
+
+        for child in p:
+            tag = child.tag
+            if tag == f"{W}hyperlink":
+                rid = child.attrib.get(f"{R}id")
+                anchor = _attr(child, "anchor")
+                link_text = "".join(self._render_run(r, suppress_format) for r in child.findall(f"{W}r")).strip()
+                url = ""
+                if rid and rid in self.rels:
+                    url = self.rels[rid][0]
+                elif anchor:
+                    url = f"#{anchor}"
+                if link_text and url:
+                    parts.append(f"[{link_text}]({url})")
+                elif link_text:
+                    parts.append(link_text)
+            elif tag == f"{W}r":
+                fld_char = child.find(f"{W}fldChar")
+                instr_el = child.find(f"{W}instrText")
+                if fld_char is not None:
+                    ftype = _attr(fld_char, "fldCharType")
+                    if ftype == "begin":
+                        in_field = True
+                        field_phase = "instr"
+                        field_instr = ""
+                        field_text = []
+                        continue
+                    if ftype == "separate" and in_field:
+                        field_phase = "result"
+                        continue
+                    if ftype == "end" and in_field:
+                        m = re.search(r'HYPERLINK\s+"([^"]+)"', field_instr)
+                        rendered = "".join(field_text).strip()
+                        if m and rendered:
+                            parts.append(f"[{rendered}]({m.group(1)})")
+                        elif rendered:
+                            parts.append(rendered)
+                        in_field = False
+                        field_phase = ""
+                        continue
+                if in_field:
+                    if field_phase == "instr" and instr_el is not None and instr_el.text:
+                        field_instr += instr_el.text
+                    elif field_phase == "result":
+                        field_text.append(self._render_run(child, suppress_format))
+                    continue
+                parts.append(self._render_run(child, suppress_format))
+            elif tag == f"{W}ins":  # Tracked insertion
+                for sub_r in child.findall(f"{W}r"):
+                    parts.append(self._render_run(sub_r, suppress_format))
+
+        return "".join(parts)
+
+    def render_table(self, tbl: ET.Element) -> str:
+        grid: list[list[str]] = []
+        vmerge_values: dict[int, str] = {}
+
+        for tr in tbl.findall(f"{W}tr"):
+            row_cells: list[str] = []
+            col_idx = 0
+            for tc in tr.findall(f"{W}tc"):
+                tc_pr = tc.find(f"{W}tcPr")
+                span = 1
+                vmerge_state: str | None = None
+                if tc_pr is not None:
+                    gs = tc_pr.find(f"{W}gridSpan")
+                    if gs is not None:
+                        val = _attr(gs, "val")
+                        if val and val.isdigit():
+                            span = max(1, int(val))
+                    vm = tc_pr.find(f"{W}vMerge")
+                    if vm is not None:
+                        vmerge_state = _attr(vm, "val") or "continue"
+
+                cell_paras: list[str] = []
+                for child in tc:
+                    if child.tag == f"{W}p":
+                        txt = self.render_paragraph_inline(child).strip()
+                        if txt:
+                            cell_paras.append(txt)
+                    elif child.tag == f"{W}tbl":
+                        # Flatten nested table cells cleanly
+                        nested_rows = []
+                        for ntr in child.findall(f"{W}tr"):
+                            ntexts = [
+                                " ".join(self.render_paragraph_inline(np).strip() for np in ntc.findall(f"{W}p")).strip()
+                                for ntc in ntr.findall(f"{W}tc")
+                            ]
+                            nested_rows.append(" / ".join(t for t in ntexts if t))
+                        if nested_rows:
+                            cell_paras.append("; ".join(nested_rows))
+
+                cell_text = "\n".join(cell_paras)
+                if vmerge_state == "restart":
+                    vmerge_values[col_idx] = cell_text
+                elif vmerge_state == "continue" and not cell_text:
+                    cell_text = vmerge_values.get(col_idx, "")
+
+                row_cells.append(cell_text)
+                for _ in range(span - 1):
+                    row_cells.append("")
+                col_idx += span
+
+            if any(c.strip() for c in row_cells):
+                grid.append(row_cells)
+
+        return format_markdown_table(grid)
+
+    def convert(self) -> str:
+        doc_root = self._read_xml("word/document.xml")
+        if doc_root is None:
+            raise ValueError("Invalid DOCX file: missing word/document.xml.")
+        body = doc_root.find(f"{W}body")
+        if body is None:
+            return ""
+
+        blocks: list[str] = []
+        code_buf: list[str] = []
+        list_buf: list[str] = []
+
+        def flush_code() -> None:
+            if code_buf:
+                blocks.append("```\n" + "\n".join(code_buf) + "\n```")
+                code_buf.clear()
+
+        def flush_list() -> None:
+            if list_buf:
+                blocks.append("\n".join(list_buf))
+                list_buf.clear()
+
+        for child in body:
+            if child.tag == f"{W}tbl":
+                flush_code()
+                flush_list()
+                if self.options.preserve_tables:
+                    tbl_md = self.render_table(child)
+                    if tbl_md:
+                        blocks.append(tbl_md)
+                continue
+
+            if child.tag != f"{W}p":
+                continue
+
+            ppr = child.find(f"{W}pPr")
+            pstyle = ppr.find(f"{W}pStyle") if ppr is not None else None
+            style_id = _attr(pstyle, "val")
+
+            # Code block paragraph
+            if self.is_code_style(style_id):
+                flush_list()
+                raw_line = self.render_paragraph_inline(child, suppress_format=True)
+                code_buf.append(raw_line)
+                continue
+            flush_code()
+
+            # Heading paragraph
+            heading_lvl = self.get_heading_level(child, style_id)
+            if heading_lvl > 0:
+                flush_list()
+                text = self.render_paragraph_inline(child, suppress_format=True).strip()
+                if text:
+                    blocks.append(f"{'#' * heading_lvl} {text}")
+                continue
+
+            # List item paragraph
+            list_info = self.get_list_info(child, style_id)
+            if list_info is not None:
+                num_id, ilvl, is_ordered = list_info
+                text = self.render_paragraph_inline(child).strip()
+                if text:
+                    indent = "  " * ilvl
+                    if is_ordered:
+                        key = (num_id, ilvl)
+                        self.list_counters[key] = self.list_counters.get(key, 0) + 1
+                        # Reset deeper levels
+                        for k in list(self.list_counters.keys()):
+                            if k[0] == num_id and k[1] > ilvl:
+                                del self.list_counters[k]
+                        marker = f"{self.list_counters[key]}."
+                    else:
+                        marker = "-"
+                    list_buf.append(f"{indent}{marker} {text}")
+                continue
+            flush_list()
+
+            # Blockquote paragraph
+            text = self.render_paragraph_inline(child).strip()
+            if not text:
+                continue
+            if self.is_quote_style(style_id):
+                quoted = "\n".join(f"> {ln}" for ln in text.split("\n"))
+                blocks.append(quoted)
+            else:
+                blocks.append(text)
+
+        flush_code()
+        flush_list()
+
+        # Append footnotes and endnotes
+        notes_section: list[str] = []
+        for fid, ftext in self.footnotes.items():
+            notes_section.append(f"[^{fid}]: {ftext}")
+        for eid, etext in self.endnotes.items():
+            notes_section.append(f"[^e{eid}]: {etext}")
+        if notes_section:
+            blocks.append("\n".join(notes_section))
+
+        return "\n\n".join(blocks)
+
+
+def docx_to_markdown(
+    source: str | Path | bytes,
+    *,
+    options: ConvertOptions | None = None,
+) -> ConvertResult:
+    """Convert a .docx file or raw bytes to clean Markdown using only Python stdlib."""
+    opts = options or ConvertOptions()
+    raw, src_path = read_input_bytes(source)
+
+    if not raw.startswith(b"PK\x03\x04"):
+        raise ValueError("Input does not appear to be a valid DOCX/ZIP archive.")
+
+    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+        ctx = _DocxContext(zf, opts)
+        md = ctx.convert()
+        if opts.normalize_whitespace:
+            md = clean_markdown(md)
+        return ConvertResult(
+            markdown=md,
+            source_format="docx",
+            source_path=src_path,
+            page_count=0,
+            metadata=ctx.get_metadata(),
+            warnings=ctx.warnings,
+            extracted_images=ctx.extracted_images,
+        )
