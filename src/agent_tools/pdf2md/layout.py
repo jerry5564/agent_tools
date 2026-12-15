@@ -311,6 +311,25 @@ def extract_page_elements(
         fill_v: list[tuple[float, float, float]] = []
         cur_pt: tuple[float, float] | None = None
         sub_start: tuple[float, float] | None = None
+        sub_pts: list[tuple[float, float]] = []
+
+        def _flush_subpoly_for_fill() -> None:
+            if len(sub_pts) < 3:
+                sub_pts.clear()
+                return
+            xs_p = [pt[0] for pt in sub_pts]
+            ys_p = [pt[1] for pt in sub_pts]
+            x0, x1 = min(xs_p), max(xs_p)
+            y0, y1 = min(ys_p), max(ys_p)
+            dx, dy = x1 - x0, y1 - y0
+            if dy <= 4.0 and dx >= 15.0:
+                fill_h.append(((y0 + y1) * 0.5, x0, x1))
+            elif dx <= 4.0 and dy >= 10.0:
+                fill_v.append(((x0 + x1) * 0.5, y0, y1))
+            elif dx >= 120.0 and 12.0 <= dy <= 150.0:
+                fill_h.append((y0, x0, x1))
+                fill_h.append((y1, x0, x1))
+            sub_pts.clear()
 
         def _add_seg(p0: tuple[float, float], p1: tuple[float, float]) -> None:
             if abs(p0[1] - p1[1]) <= 1.5 and abs(p1[0] - p0[0]) >= 15.0:
@@ -461,7 +480,7 @@ def extract_page_elements(
                                     extra_shift = 0.0
                                 tm = _mat_mul((1.0, 0.0, 0.0, 1.0, shift, 0.0), tm)
                             else:
-                                if float(item) < -220 and buf_parts and not buf_parts[-1].endswith(" "):
+                                if float(item) < -150 and buf_parts and not buf_parts[-1].endswith(" "):
                                     last_ch = buf_parts[-1][-1] if buf_parts[-1] else ""
                                     if not is_cjk_char(last_ch):
                                         buf_parts.append(" ")
@@ -470,17 +489,21 @@ def extract_page_elements(
                         emit_decoded("".join(buf_parts), extra_shift, raw_bytes=bytes(raw_buf))
             elif op == "m" and len(operands) >= 2 and vector_lines_out is not None:
                 if isinstance(operands[-2], (int, float)) and isinstance(operands[-1], (int, float)):
+                    _flush_subpoly_for_fill()
                     cur_pt = _apply_ctm(float(operands[-2]), float(operands[-1]), ctm)
                     sub_start = cur_pt
+                    sub_pts.append(cur_pt)
             elif op == "l" and len(operands) >= 2 and vector_lines_out is not None:
                 if cur_pt is not None and isinstance(operands[-2], (int, float)) and isinstance(operands[-1], (int, float)):
                     nxt_pt = _apply_ctm(float(operands[-2]), float(operands[-1]), ctm)
                     _add_seg(cur_pt, nxt_pt)
                     cur_pt = nxt_pt
+                    sub_pts.append(nxt_pt)
             elif op == "h" and vector_lines_out is not None:
                 if cur_pt is not None and sub_start is not None:
                     _add_seg(cur_pt, sub_start)
                     cur_pt = sub_start
+                    _flush_subpoly_for_fill()
             elif op == "re" and len(operands) >= 4 and vector_lines_out is not None:
                 rnums = [float(v) for v in operands[-4:] if isinstance(v, (int, float))]
                 if len(rnums) == 4:
@@ -524,6 +547,7 @@ def extract_page_elements(
                 cur_pt = None
                 sub_start = None
             elif op in ("f", "F", "f*") and vector_lines_out is not None:
+                _flush_subpoly_for_fill()
                 if fill_h:
                     vector_lines_out[0].extend(fill_h)
                 if fill_v:
@@ -535,6 +559,7 @@ def extract_page_elements(
                 cur_pt = None
                 sub_start = None
             elif op == "n" and vector_lines_out is not None:
+                sub_pts.clear()
                 path_h.clear()
                 path_v.clear()
                 fill_h.clear()
@@ -1106,7 +1131,7 @@ def _group_span_subset(spans: list[TextSpan], col_id: int = 0) -> list[VisualLin
                 gap = sp.x - prev.end_x
                 min_fs = min(prev.font_size, sp.font_size)
                 cjk_adj = bool(merged_text and sp.text and is_cjk_char(merged_text[-1]) and is_cjk_char(sp.text[0]))
-                space_thresh = max(4.2, min_fs * 0.48) if cjk_adj else max(1.8, min_fs * 0.24)
+                space_thresh = max(4.2, min_fs * 0.48) if cjk_adj else max(1.2, min_fs * 0.16)
                 if gap > space_thresh and not merged_text.endswith(" ") and not sp.text.startswith(" "):
                     merged_text += " "
             merged_text += sp.text
@@ -1269,6 +1294,7 @@ def _detect_table_block(lines: list[VisualLine], start_idx: int) -> tuple[str | 
 
     table_rows_raw: list[list[tuple[float, str]]] = [first_cells]
     idx = start_idx + 1
+    known_xs: list[float] = [x for x, _ in first_cells]
     while idx < len(lines):
         if lines[idx].col_id != lines[idx - 1].col_id:
             break
@@ -1277,10 +1303,22 @@ def _detect_table_block(lines: list[VisualLine], start_idx: int) -> tuple[str | 
         if (prev_y - cur_y) > lines[idx - 1].font_size * 3.0:
             break
         cells = _split_line_into_cells(lines[idx])
-        if len(cells) < 2:
+        if len(cells) >= 2:
+            table_rows_raw.append(cells)
+            for cx, _ in cells:
+                if not any(abs(cx - kx) <= 22.0 for kx in known_xs):
+                    known_xs.append(cx)
+            idx += 1
+        elif (
+            len(cells) == 1
+            and (prev_y - cur_y) <= lines[idx - 1].font_size * 1.9
+            and any(abs(cells[0][0] - kx) <= 22.0 for kx in known_xs)
+            and len(cells[0][1]) <= 60
+        ):
+            table_rows_raw[-1].append(cells[0])
+            idx += 1
+        else:
             break
-        table_rows_raw.append(cells)
-        idx += 1
 
     if len(table_rows_raw) < 2:
         return None, start_idx
@@ -1295,11 +1333,9 @@ def _detect_table_block(lines: list[VisualLine], start_idx: int) -> tuple[str | 
         return None, start_idx
 
     grid: list[list[str]] = []
-    for row_idx in range(start_idx, idx):
-        ln_r = lines[row_idx]
-        refined_cells = _split_line_into_cells(ln_r, min_gap=max(10.0, ln_r.font_size * 0.95))
+    for raw_cells in table_rows_raw:
         cols = [""] * len(anchors)
-        for x, txt in refined_cells:
+        for x, txt in raw_cells:
             best_col = min(range(len(anchors)), key=lambda c: abs(anchors[c] - x))
             cols[best_col] = smart_join_text(cols[best_col], txt) if cols[best_col] else txt
         grid.append(cols)
@@ -1342,8 +1378,26 @@ def render_pages_to_markdown(
     preserve_tables: bool = True,
 ) -> str:
     """Convert extracted VisualLines and ImageAnchors across all pages into structured Markdown."""
-    all_sizes = [ln.font_size for page in pages_lines for ln in page if len(ln.text) >= 4]
-    body_size = statistics.median(all_sizes) if all_sizes else 12.0
+    size_char_weights: dict[float, int] = {}
+    for page in pages_lines:
+        for ln in page:
+            if len(ln.text) >= 4:
+                bucket = round(ln.font_size * 2.0) / 2.0
+                size_char_weights[bucket] = size_char_weights.get(bucket, 0) + len(ln.text)
+    body_size = max(size_char_weights.items(), key=lambda kv: (kv[1], -kv[0]))[0] if size_char_weights else 12.0
+    cand_sizes = sorted(
+        {
+            round(ln.font_size, 1)
+            for page in pages_lines
+            for ln in page
+            if len(ln.text) <= 120 and ln.font_size >= body_size * 1.15
+        },
+        reverse=True,
+    )
+    heading_tiers: list[float] = []
+    for sz in cand_sizes:
+        if not heading_tiers or abs(sz - heading_tiers[-1]) >= 1.2:
+            heading_tiers.append(sz)
 
     repeated_hf: set[str] = set()
     if strip_headers_footers and len(pages_lines) >= 3:
@@ -1408,11 +1462,11 @@ def render_pages_to_markdown(
             is_short = len(ln.text) <= 120
             heading_level = 0
             if is_short and not _BULLET_RE.match(ln.text):
-                if ratio >= 1.65:
+                if ratio >= 1.55 or (len(heading_tiers) >= 2 and abs(ln.font_size - heading_tiers[0]) <= 0.8 and ratio >= 1.35):
                     heading_level = 1
-                elif ratio >= 1.35:
+                elif ratio >= 1.28 or (len(heading_tiers) >= 2 and abs(ln.font_size - heading_tiers[1]) <= 0.8 and ratio >= 1.18):
                     heading_level = 2
-                elif ratio >= 1.22 or (ln.is_bold and ratio >= 1.06 and len(ln.text) <= 70):
+                elif ratio >= 1.15 or (ln.is_bold and ratio >= 1.06 and len(ln.text) <= 70):
                     # Avoid promoting mid-sentence wrapped lines to H3
                     if not re.search(r"(?:,|;|\b(?:to|or|and|of|in|the|for|with|that|as))$", ln.text, re.I):
                         heading_level = 3

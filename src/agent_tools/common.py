@@ -53,6 +53,17 @@ class ConvertResult:
             "images": self.images,
         }
 
+    def to_multimodal_content(self) -> list[dict[str, Any]]:
+        """Return an OpenAI-compatible multimodal content array (Markdown text + extracted image_url blocks)."""
+        parts: list[dict[str, Any]] = []
+        if self.markdown and self.markdown.strip():
+            parts.append({"type": "text", "text": self.markdown})
+        for img in self.images:
+            uri = img.get("data_uri")
+            if uri:
+                parts.append({"type": "image_url", "image_url": {"url": uri}})
+        return parts
+
 
 _CJK_RANGE = (
     r"\u4e00-\u9fff"

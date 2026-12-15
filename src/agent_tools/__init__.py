@@ -35,9 +35,10 @@ from .icons import (
 from .pdf2md import pdf_to_markdown
 from .pptx2md import pptx_to_markdown
 from .xls2md import xls_to_markdown
+from .vision import make_openai_vision_captioner
 from .xlsx2md import xlsx_to_markdown
 
-__version__ = "0.4.0"
+__version__ = "0.4.1"
 
 __all__ = [
     "__version__",
@@ -63,6 +64,7 @@ __all__ = [
     "docx_to_images",
     "doc_to_images",
     "list_available_backends",
+    "make_openai_vision_captioner",
     "get_tool_schemas",
     "dispatch_tool_call",
     "get_icon_path",

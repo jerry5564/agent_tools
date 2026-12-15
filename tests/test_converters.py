@@ -540,5 +540,63 @@ class TestAgentTools(unittest.TestCase):
         self.assertEqual(res.images[0]["page"], 1)
         self.assertTrue(res.images[0]["data_uri"].startswith("data:image/png;base64,"))
 
+
+    def test_pdf_filled_polygon_table_spacing_and_headings(self) -> None:
+        # 1) Chrome/Skia-style filled thin polygon borders (m l l l h f)
+        # 2) TJ kerning -180 between ASCII words ("WeKnora vs RAGFlow vs LlamaIndex")
+        # 3) Dynamic H1 (16pt) / H2 (13pt) / body (10.5pt) hierarchy
+        content = (
+            b"BT /F1 16 Tf 50 780 Td [(WeKnora) -180 (vs) -180 (RAGFlow) -180 (vs) -180 (LlamaIndex)] TJ ET\n"
+            b"BT /F1 13 Tf 50 745 Td (Section Two Comparison) Tj ET\n"
+            b"BT /F1 10.5 Tf 50 720 Td (This is normal body text paragraph for baseline font sizing.) Tj ET\n"
+            b"50 700 m 450 700 l 450 701 l 50 701 l h f\n"
+            b"50 672 m 450 672 l 450 673 l 50 673 l h f\n"
+            b"50 622 m 450 622 l 450 623 l 50 623 l h f\n"
+            b"BT /F1 10.5 Tf 56 682 Td (Engine) Tj ET\n"
+            b"BT /F1 10.5 Tf 180 682 Td (License) Tj ET\n"
+            b"BT /F1 10.5 Tf 310 682 Td (Notes) Tj ET\n"
+            b"BT /F1 10.5 Tf 56 650 Td (WeKnora) Tj ET\n"
+            b"BT /F1 10.5 Tf 180 650 Td (MIT) Tj ET\n"
+            b"BT /F1 10.5 Tf 310 652 Td (Clean Go/Python) Tj ET\n"
+            b"BT /F1 10.5 Tf 310 636 Td (wrapped second line) Tj ET\n"
+        )
+        res = pdf_to_markdown(_build_pdf_with_stream(content))
+        self.assertIn("# WeKnora vs RAGFlow vs LlamaIndex", res.markdown)
+        self.assertIn("## Section Two Comparison", res.markdown)
+        self.assertIn("| Engine | License | Notes |", res.markdown)
+        self.assertIn("| WeKnora | MIT | Clean Go/Python wrapped second line |", res.markdown)
+
+    def test_multimodal_content_and_vision_captioner(self) -> None:
+        from agent_tools import make_openai_vision_captioner
+
+        cap = make_openai_vision_captioner(api_key="test-key", model="gpt-4o-mini")
+        self.assertTrue(callable(cap))
+
+        img_raw = bytes([180, 90, 40] * 16)
+        stream_content = b"q 400 0 0 600 50 100 cm /Im1 Do Q\n"
+        objs = [
+            b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+            b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n",
+            f"4 0 obj\n<< /Length {len(stream_content)} >>\nstream\n".encode("ascii") + stream_content + b"endstream\nendobj\n",
+            f"5 0 obj\n<< /Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {len(img_raw)} >>\nstream\n".encode("ascii") + img_raw + b"\nendstream\nendobj\n",
+        ]
+        pdf = bytearray(b"%PDF-1.4\n")
+        offsets = []
+        for obj in objs:
+            offsets.append(len(pdf))
+            pdf.extend(obj)
+        xref_pos = len(pdf)
+        pdf.extend(f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode("ascii"))
+        for off in offsets:
+            pdf.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+        pdf.extend(f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii"))
+
+        res = pdf_to_markdown(bytes(pdf))
+        mm = res.to_multimodal_content()
+        types = [p["type"] for p in mm]
+        self.assertIn("text", types)
+        self.assertIn("image_url", types)
+
 if __name__ == "__main__":
     unittest.main()
