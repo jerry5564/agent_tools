@@ -314,6 +314,7 @@ class TestAgentTools(unittest.TestCase):
                 "eml_to_markdown",
                 "epub_to_markdown",
                 "csv_to_markdown",
+                "file_to_images",
             ],
         )
 

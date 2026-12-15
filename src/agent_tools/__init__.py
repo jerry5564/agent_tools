@@ -14,6 +14,16 @@ from .doc2md.cfb import CompoundFile
 from .docx2md import docx_to_markdown
 from .eml2md import eml_to_markdown
 from .epub2md import epub_to_markdown
+from .file2img import (
+    RenderedPage,
+    RenderOptions,
+    RenderResult,
+    doc_to_images,
+    docx_to_images,
+    file_to_images,
+    list_available_backends,
+    pdf_to_images,
+)
 from .html2md import html_to_markdown
 from .icons import (
     get_icon_data_uri,
@@ -27,7 +37,7 @@ from .pptx2md import pptx_to_markdown
 from .xls2md import xls_to_markdown
 from .xlsx2md import xlsx_to_markdown
 
-__version__ = "0.3.9"
+__version__ = "0.4.0"
 
 __all__ = [
     "__version__",
@@ -45,6 +55,14 @@ __all__ = [
     "epub_to_markdown",
     "csv_to_markdown",
     "convert_to_markdown",
+    "RenderOptions",
+    "RenderedPage",
+    "RenderResult",
+    "file_to_images",
+    "pdf_to_images",
+    "docx_to_images",
+    "doc_to_images",
+    "list_available_backends",
     "get_tool_schemas",
     "dispatch_tool_call",
     "get_icon_path",

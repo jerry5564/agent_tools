@@ -11,6 +11,7 @@ from .doc2md import doc_to_markdown
 from .docx2md import docx_to_markdown
 from .eml2md import eml_to_markdown
 from .epub2md import epub_to_markdown
+from .file2img import RenderOptions, file_to_images
 from .html2md import html_to_markdown
 from .pdf2md import pdf_to_markdown
 from .pptx2md import pptx_to_markdown
@@ -244,6 +245,45 @@ def get_tool_schemas() -> list[dict[str, Any]]:
                 },
             },
         },
+        {
+            "type": "function",
+            "function": {
+                "name": "file_to_images",
+                "description": (
+                    "Render a PDF, DOCX, or DOC file into page images (PNG/JPEG with Vision-ready base64 data URIs) "
+                    "so a Vision LLM can read complex layouts, tables, or scanned pages directly."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "file_path": {
+                            "type": "string",
+                            "description": "Absolute or relative path to the input .pdf, .docx, or .doc file.",
+                        },
+                        "dpi": {
+                            "type": "integer",
+                            "description": "Rendering resolution in DPI (default: 150).",
+                            "default": 150,
+                        },
+                        "image_format": {
+                            "type": "string",
+                            "enum": ["png", "jpeg"],
+                            "description": "Output image format (default: png).",
+                            "default": "png",
+                        },
+                        "max_pages": {
+                            "type": "integer",
+                            "description": "Optional limit on maximum number of pages to render.",
+                        },
+                        "output_dir": {
+                            "type": "string",
+                            "description": "Optional directory to save rendered page images to disk.",
+                        },
+                    },
+                    "required": ["file_path"],
+                },
+            },
+        },
     ]
 
 
@@ -262,6 +302,15 @@ def dispatch_tool_call(
     file_path = args.get("file_path")
     if not file_path:
         raise ValueError("Missing required argument: 'file_path'")
+
+    if tool_name == "file_to_images":
+        r_opts = RenderOptions(
+            dpi=int(args.get("dpi", 150)),
+            image_format=str(args.get("image_format", "png")),
+            max_pages=args.get("max_pages"),
+            output_dir=args.get("output_dir"),
+        )
+        return file_to_images(file_path, options=r_opts).to_dict()
 
     options = ConvertOptions(
         extract_images=bool(args.get("extract_images", False)),
