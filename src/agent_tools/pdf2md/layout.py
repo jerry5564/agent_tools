@@ -30,6 +30,46 @@ def _mat_mul(m1: Matrix, m2: Matrix) -> Matrix:
     )
 
 
+def _is_diagonal_matrix(m: Matrix) -> bool:
+    """Return True when the text baseline vector (a, b) is rotated diagonally (10..80 deg mod 90).
+
+    Horizontal text (0/180 deg) and vertical/90-deg rotated pages (90/270 deg) return False,
+    while diagonal legal watermarks (typically 30..60 deg) return True.
+    """
+    a, b = m[0], m[1]
+    if abs(a) < 1e-9 and abs(b) < 1e-9:
+        return False
+    deg = abs(math.degrees(math.atan2(b, a))) % 90.0
+    return 10.0 <= deg <= 80.0
+
+
+def _is_watermark_marked_content(
+    tag: Any,
+    props: Any,
+    doc: PdfDocument,
+    res: dict[str, Any],
+) -> bool:
+    """Return True if a BMC/BDC marked-content block declares a Watermark or Background artifact."""
+    tag_name = tag.value if isinstance(tag, PdfName) else str(tag or "")
+    if "watermark" in tag_name.lower():
+        return True
+    if tag_name == "Artifact" and props is not None:
+        resolved_props = props
+        if isinstance(props, PdfName):
+            prop_dict = doc.resolve(res.get("Properties"))
+            if isinstance(prop_dict, dict):
+                resolved_props = doc.resolve(prop_dict.get(props.value))
+        else:
+            resolved_props = doc.resolve(props)
+        if isinstance(resolved_props, dict):
+            for key in ("Subtype", "Type"):
+                val = doc.resolve(resolved_props.get(key))
+                val_s = val.value if isinstance(val, PdfName) else str(val or "")
+                if val_s.lower() in ("watermark", "background"):
+                    return True
+    return False
+
+
 def _estimate_text_width(text: str, eff_size: float, horiz_scale: float = 1.0) -> float:
     w = 0.0
     for ch in text:
@@ -211,6 +251,8 @@ def extract_page_elements(
     *,
     page_num: int = 1,
     image_collector: ImageCollector | None = None,
+    strip_watermarks: bool = True,
+    watermark_counter: list[int] | None = None,
 ) -> tuple[list[TextSpan], list[ImageAnchor], int]:
     """Extract positioned TextSpans, ImageAnchors, and raw image count from a single PDF page."""
     resources = page_dict.get("_inherited_resources") or {}
@@ -245,6 +287,7 @@ def extract_page_elements(
         tokens = _parse_content_tokens(data)
         ctm: Matrix = initial_ctm
         ctm_stack: list[Matrix] = []
+        mc_skip_stack: list[bool] = []
 
         in_text = False
         tm: Matrix = _IDENTITY
@@ -266,6 +309,14 @@ def extract_page_elements(
             if eff_size < 1.0:
                 eff_size = abs(font_size) or 12.0
             est_w = _estimate_text_width(decoded, eff_size, horiz_scale) + extra_shift * max(scale_x, 1.0)
+            adv = max(est_w, 0.0) / max(scale_x, 1e-6)
+
+            if strip_watermarks and (any(mc_skip_stack) or _is_diagonal_matrix(trm)):
+                if watermark_counter is not None:
+                    watermark_counter[0] += 1
+                tm = _mat_mul((1.0, 0.0, 0.0, 1.0, adv, 0.0), tm)
+                return
+
             spans.append(
                 TextSpan(
                     x=x,
@@ -277,7 +328,6 @@ def extract_page_elements(
                     text=decoded,
                 )
             )
-            adv = max(est_w, 0.0) / max(scale_x, 1e-6)
             tm = _mat_mul((1.0, 0.0, 0.0, 1.0, adv, 0.0), tm)
 
         def decode_raw(raw_str: bytes) -> str:
@@ -296,6 +346,13 @@ def extract_page_elements(
             elif op == "Q":
                 if ctm_stack:
                     ctm = ctm_stack.pop()
+            elif op == "BMC" and operands:
+                mc_skip_stack.append(_is_watermark_marked_content(operands[-1], None, doc, res))
+            elif op == "BDC" and len(operands) >= 2:
+                mc_skip_stack.append(_is_watermark_marked_content(operands[-2], operands[-1], doc, res))
+            elif op == "EMC":
+                if mc_skip_stack:
+                    mc_skip_stack.pop()
             elif op == "cm" and len(operands) >= 6:
                 nums = [float(v) for v in operands[-6:] if isinstance(v, (int, float))]
                 if len(nums) == 6:
@@ -393,6 +450,11 @@ def extract_page_elements(
                                     img_y = max(ctm[5], ctm[5] + ctm[3])
                                     images.append(ImageAnchor(y=img_y, x=ctm[4], markdown=img_md))
                     elif sub_name == "Form":
+                        if strip_watermarks and (any(mc_skip_stack) or "watermark" in key.lower()):
+                            if watermark_counter is not None:
+                                watermark_counter[0] += 1
+                            operands.clear()
+                            continue
                         form_res = doc.resolve(xobj.dictionary.get("Resources"))
                         merged = {**res, **(form_res if isinstance(form_res, dict) else {})}
                         fmat = doc.resolve(xobj.dictionary.get("Matrix"))
@@ -409,6 +471,96 @@ def extract_page_elements(
 
     run_stream(raw_content, resources, _IDENTITY, 0)
     return spans, images, image_count
+
+
+def _count_coord_clusters(coords: list[float], gap: float = 60.0) -> int:
+    if not coords:
+        return 0
+    ordered = sorted(coords)
+    clusters = 1
+    anchor = ordered[0]
+    for v in ordered[1:]:
+        if v - anchor >= gap:
+            clusters += 1
+            anchor = v
+    return clusters
+
+
+def filter_watermark_spans(
+    pages_spans: list[list[TextSpan]],
+) -> tuple[list[list[TextSpan]], int]:
+    """Strip horizontal (0-deg) tiled grid watermarks and cross-page giant background stamps.
+
+    Geometric invariants prevent false positives on normal document titles or table columns:
+    1. Per-page 2D tiled grid: same non-trivial text repeated >= 4 times across >= 2 distinct
+       X columns (>= 60pt apart) AND >= 2 distinct Y rows (>= 60pt apart).
+    2. Per-page repeated large watermark banner: >= 2 occurrences across >= 2 Y rows with
+       median font size >= max(24pt, 1.8x body size).
+    3. Cross-page giant background stamp: oversized text (>= max(36pt, 2.8x body size))
+       repeated across >= 50% of pages in a multi-page PDF.
+    """
+    all_sizes = [
+        sp.font_size
+        for page in pages_spans
+        for sp in page
+        if len(sp.text.strip()) >= 4
+    ]
+    body_size = statistics.median(all_sizes) if all_sizes else 12.0
+    giant_thresh = max(36.0, body_size * 2.8)
+    banner_thresh = max(24.0, body_size * 1.8)
+
+    # Cross-page giant horizontal watermark detection
+    giant_pages: dict[str, set[int]] = {}
+    if len(pages_spans) >= 2:
+        for p_idx, spans in enumerate(pages_spans):
+            for sp in spans:
+                if sp.font_size >= giant_thresh:
+                    norm = re.sub(r"\s+", " ", sp.text.strip()).lower()
+                    if len(norm) >= 4 or any(is_cjk_char(c) for c in norm):
+                        giant_pages.setdefault(norm, set()).add(p_idx)
+    giant_min_pages = max(2, int(len(pages_spans) * 0.5))
+    giant_wm_texts = {txt for txt, pset in giant_pages.items() if len(pset) >= giant_min_pages}
+
+    stripped_total = 0
+    filtered_pages: list[list[TextSpan]] = []
+
+    for spans in pages_spans:
+        if not spans:
+            filtered_pages.append(spans)
+            continue
+
+        by_norm: dict[str, list[TextSpan]] = {}
+        for sp in spans:
+            norm = re.sub(r"\s+", " ", sp.text.strip()).lower()
+            if len(norm) >= 6 or (len(norm) >= 3 and any(is_cjk_char(c) for c in norm)):
+                by_norm.setdefault(norm, []).append(sp)
+
+        tiled_wm_texts: set[str] = set()
+        for norm, grp in by_norm.items():
+            if len(grp) < 2:
+                continue
+            y_clusters = _count_coord_clusters([s.y for s in grp], gap=60.0)
+            if y_clusters < 2:
+                continue
+            x_clusters = _count_coord_clusters([s.x for s in grp], gap=60.0)
+            med_fs = statistics.median(s.font_size for s in grp)
+            if (len(grp) >= 4 and x_clusters >= 2) or med_fs >= banner_thresh:
+                tiled_wm_texts.add(norm)
+
+        if not tiled_wm_texts and not giant_wm_texts:
+            filtered_pages.append(spans)
+            continue
+
+        kept: list[TextSpan] = []
+        for sp in spans:
+            norm = re.sub(r"\s+", " ", sp.text.strip()).lower()
+            if norm in tiled_wm_texts or (sp.font_size >= giant_thresh and norm in giant_wm_texts):
+                stripped_total += 1
+                continue
+            kept.append(sp)
+        filtered_pages.append(kept)
+
+    return filtered_pages, stripped_total
 
 
 def extract_page_spans(

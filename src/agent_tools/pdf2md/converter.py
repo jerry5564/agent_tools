@@ -8,7 +8,9 @@ from ..common import ConvertOptions, ConvertResult, clean_markdown, read_input_b
 from ..images import ImageCollector
 from .layout import (
     ImageAnchor,
+    TextSpan,
     extract_page_elements,
+    filter_watermark_spans,
     group_spans_into_lines,
     render_pages_to_markdown,
 )
@@ -39,9 +41,10 @@ def pdf_to_markdown(
         pages = pages[: opts.max_pages]
 
     collector = ImageCollector(opts, prefix="pdf_img")
-    pages_lines = []
+    pages_spans: list[list[TextSpan]] = []
     pages_images: list[list[ImageAnchor]] = []
-    scanned_pages: list[int] = []
+    pages_img_counts: list[int] = []
+    watermark_counter = [0]
 
     for idx, page in enumerate(pages, start=1):
         spans, imgs, img_count = extract_page_elements(
@@ -49,10 +52,22 @@ def pdf_to_markdown(
             page,
             page_num=idx,
             image_collector=collector,
+            strip_watermarks=opts.strip_watermarks,
+            watermark_counter=watermark_counter,
         )
+        pages_spans.append(spans)
+        pages_images.append(imgs)
+        pages_img_counts.append(img_count)
+
+    if opts.strip_watermarks and pages_spans:
+        pages_spans, extra_wm = filter_watermark_spans(pages_spans)
+        watermark_counter[0] += extra_wm
+
+    pages_lines = []
+    scanned_pages: list[int] = []
+    for idx, (spans, img_count) in enumerate(zip(pages_spans, pages_img_counts), start=1):
         lines = group_spans_into_lines(spans)
         pages_lines.append(lines)
-        pages_images.append(imgs)
         if not lines and img_count > 0:
             scanned_pages.append(idx)
 
@@ -71,12 +86,16 @@ def pdf_to_markdown(
     if opts.normalize_whitespace:
         md = clean_markdown(md)
 
+    metadata = doc.get_metadata()
+    if watermark_counter[0] > 0:
+        metadata["watermarks_stripped"] = watermark_counter[0]
+
     return ConvertResult(
         markdown=md,
         source_format="pdf",
         source_path=src_path,
         page_count=len(pages),
-        metadata=doc.get_metadata(),
+        metadata=metadata,
         warnings=warnings,
         extracted_images=collector.saved_paths,
     )

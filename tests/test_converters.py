@@ -8,6 +8,7 @@ import zipfile
 import zlib
 
 from agent_tools import (
+    ConvertOptions,
     convert_to_markdown,
     csv_to_markdown,
     doc_to_markdown,
@@ -100,13 +101,7 @@ def _build_minimal_docx() -> bytes:
     return buf.getvalue()
 
 
-def _build_minimal_pdf() -> bytes:
-    content = (
-        b"BT /F1 20 Tf 72 740 Td (Agent Tools Report) Tj ET\n"
-        b"BT /F1 11 Tf 72 700 Td (Zero dependency pure Python PDF parser.) Tj ET\n"
-        b"BT /F1 11 Tf 72 660 Td (Module) Tj 260 0 Td (License) Tj ET\n"
-        b"BT /F1 11 Tf 72 642 Td (pdf2md) Tj 260 0 Td (MIT) Tj ET\n"
-    )
+def _build_pdf_with_stream(content: bytes) -> bytes:
     comp = zlib.compress(content)
 
     objs = [
@@ -135,6 +130,36 @@ def _build_minimal_pdf() -> bytes:
         f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii")
     )
     return bytes(out)
+
+
+def _build_minimal_pdf() -> bytes:
+    content = (
+        b"BT /F1 20 Tf 72 740 Td (Agent Tools Report) Tj ET\n"
+        b"BT /F1 11 Tf 72 700 Td (Zero dependency pure Python PDF parser.) Tj ET\n"
+        b"BT /F1 11 Tf 72 660 Td (Module) Tj 260 0 Td (License) Tj ET\n"
+        b"BT /F1 11 Tf 72 642 Td (pdf2md) Tj 260 0 Td (MIT) Tj ET\n"
+    )
+    return _build_pdf_with_stream(content)
+
+
+def _build_watermarked_legal_pdf() -> bytes:
+    content = (
+        b"BT /F1 18 Tf 72 740 Td (Non-Disclosure Agreement) Tj ET\n"
+        b"BT /F1 11 Tf 72 700 Td (Section 1. Confidential Information shall remain protected for five years.) Tj ET\n"
+        # Layer 1: Marked Content /Artifact /Watermark
+        b"/Artifact << /Subtype /Watermark >> BDC\n"
+        b"BT /F1 24 Tf 100 500 Td (ARTIFACT WATERMARK) Tj ET\n"
+        b"EMC\n"
+        # Layer 2: 45-degree diagonal watermark via CTM
+        b"q 0.7071 0.7071 -0.7071 0.7071 150 300 cm\n"
+        b"BT /F1 48 Tf 0 0 Td (CONFIDENTIAL DRAFT) Tj ET Q\n"
+        # Layer 3: Horizontal 2D tiled grid watermark (2x2 = 4 placements)
+        b"BT /F1 14 Tf 80 600 Td (INTERNAL LEGAL ONLY) Tj ET\n"
+        b"BT /F1 14 Tf 340 600 Td (INTERNAL LEGAL ONLY) Tj ET\n"
+        b"BT /F1 14 Tf 80 400 Td (INTERNAL LEGAL ONLY) Tj ET\n"
+        b"BT /F1 14 Tf 340 400 Td (INTERNAL LEGAL ONLY) Tj ET\n"
+    )
+    return _build_pdf_with_stream(content)
 
 
 def _build_minimal_xlsx() -> bytes:
@@ -233,6 +258,20 @@ class TestAgentTools(unittest.TestCase):
         self.assertEqual(res.source_format, "pdf")
         self.assertIn("# Agent Tools Report", res.markdown)
         self.assertIn("| Module | License |", res.markdown)
+
+    def test_pdf_watermark_stripping(self) -> None:
+        raw = _build_watermarked_legal_pdf()
+        clean = pdf_to_markdown(raw)
+        self.assertIn("Non-Disclosure Agreement", clean.markdown)
+        self.assertIn("Confidential Information shall remain protected for five years.", clean.markdown)
+        self.assertNotIn("ARTIFACT WATERMARK", clean.markdown)
+        self.assertNotIn("CONFIDENTIAL DRAFT", clean.markdown)
+        self.assertNotIn("INTERNAL LEGAL ONLY", clean.markdown)
+        self.assertGreaterEqual(clean.metadata.get("watermarks_stripped", 0), 6)
+
+        kept = pdf_to_markdown(raw, options=ConvertOptions(strip_watermarks=False))
+        self.assertIn("CONFIDENTIAL DRAFT", kept.markdown)
+        self.assertIn("INTERNAL LEGAL ONLY", kept.markdown)
 
     def test_doc_fallbacks_rtf_and_html(self) -> None:
         rtf_bytes = rb"{\rtf1\ansi {\fonttbl\f0 Arial;} Hello \u20013?\u25991?\par Second line.}"
@@ -343,7 +382,6 @@ class TestAgentTools(unittest.TestCase):
         # xls_to_markdown gracefully handles renamed .xlsx files
         res_xls = xls_to_markdown(_build_minimal_xlsx())
         self.assertIn("## Sheet: 季度营收", res_xls.markdown)
-
 
     def test_file_icon_kit(self) -> None:
         icons = list_supported_icons()

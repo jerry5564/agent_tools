@@ -19,6 +19,7 @@ class ConvertOptions:
     image_captioner: ImageCaptioner | None = None
     include_page_breaks: bool = False
     strip_headers_footers: bool = True
+    strip_watermarks: bool = True
     max_pages: int | None = None
     preserve_tables: bool = True
     normalize_whitespace: bool = True
