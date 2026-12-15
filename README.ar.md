@@ -4,7 +4,7 @@
 
 # `agent_tools`
 
-**محرك بايثون نقي بدون أي اعتمادات خارجية لتحويل مستندات (`PDF` / `DOCX` / `DOC`) إلى Markdown، مصمم لوكلاء الذكاء الاصطناعي التجاريين وأنظمة RAG المؤسسية**
+**محرك بايثون نقي بدون أي اعتمادات خارجية لتحويل مستندات (`PDF` / `DOCX` / `DOC` / `XLSX` / `PPTX`) إلى Markdown، مصمم لوكلاء الذكاء الاصطناعي التجاريين وأنظمة RAG المؤسسية**
 
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![بدون اعتمادات](https://img.shields.io/badge/Dependencies-0%20External-10B981?style=for-the-badge)](pyproject.toml)

@@ -9,6 +9,8 @@ from .common import ConvertOptions, ImageCaptioner
 from .doc2md import doc_to_markdown
 from .docx2md import docx_to_markdown
 from .pdf2md import pdf_to_markdown
+from .pptx2md import pptx_to_markdown
+from .xlsx2md import xlsx_to_markdown
 
 
 def get_tool_schemas() -> list[dict[str, Any]]:
@@ -42,7 +44,7 @@ def get_tool_schemas() -> list[dict[str, Any]]:
                 "description": (
                     "Convert a PDF file to structured Markdown (text, tables, and embedded images) "
                     "using a pure-Python zero-dependency parser. Returns markdown, page_count, metadata, "
-                    "extracted_images, and warnings (e.g. if scanned pages need OCR)."
+                    "extracted_images, and warnings (e.g. if scanned pages need OCR/VLM)."
                 ),
                 "parameters": {
                     "type": "object",
@@ -97,6 +99,53 @@ def get_tool_schemas() -> list[dict[str, Any]]:
                 },
             },
         },
+        {
+            "type": "function",
+            "function": {
+                "name": "xlsx_to_markdown",
+                "description": (
+                    "Convert an Excel (.xlsx) workbook to multi-sheet Markdown tables with automatic date/percentage "
+                    "formatting, merged-cell alignment, formula cached values, and embedded image extraction."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        **common_props,
+                        "max_pages": {
+                            "type": "integer",
+                            "description": "Optional limit on maximum number of sheets to parse.",
+                        },
+                    },
+                    "required": ["file_path"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "pptx_to_markdown",
+                "description": (
+                    "Convert a PowerPoint (.pptx) presentation to slide-by-slide Markdown including titles, "
+                    "bullet hierarchy, tables, native chart data tables, speaker notes, and embedded images."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        **common_props,
+                        "include_page_breaks": {
+                            "type": "boolean",
+                            "description": "Insert '---' separators between slides.",
+                            "default": False,
+                        },
+                        "max_pages": {
+                            "type": "integer",
+                            "description": "Optional limit on maximum number of slides to parse.",
+                        },
+                    },
+                    "required": ["file_path"],
+                },
+            },
+        },
     ]
 
 
@@ -132,4 +181,8 @@ def dispatch_tool_call(
         return docx_to_markdown(file_path, options=options).to_dict()
     if tool_name == "doc_to_markdown":
         return doc_to_markdown(file_path, options=options).to_dict()
+    if tool_name == "xlsx_to_markdown":
+        return xlsx_to_markdown(file_path, options=options).to_dict()
+    if tool_name == "pptx_to_markdown":
+        return pptx_to_markdown(file_path, options=options).to_dict()
     raise ValueError(f"Unknown tool name: {tool_name!r}")

@@ -14,18 +14,18 @@ from .common import ConvertOptions
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="agent-tools",
-        description="Zero-dependency pure-Python document-to-Markdown converter (PDF, DOCX, DOC).",
+        description="Zero-dependency pure-Python document-to-Markdown converter (PDF, DOCX, DOC, XLSX, PPTX).",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    conv = sub.add_parser("convert", help="Convert a PDF, DOCX, or DOC file to Markdown.")
-    conv.add_argument("input", help="Path to input file (.pdf, .docx, .doc)")
+    conv = sub.add_parser("convert", help="Convert a PDF, DOCX, DOC, XLSX, or PPTX file to Markdown.")
+    conv.add_argument("input", help="Path to input file (.pdf, .docx, .doc, .xlsx, .pptx)")
     conv.add_argument("-o", "--output", help="Optional output .md file path (defaults to stdout)")
-    conv.add_argument("--format", choices=["pdf", "docx", "doc"], help="Force input format")
+    conv.add_argument("--format", choices=["pdf", "docx", "doc", "xlsx", "pptx"], help="Force input format")
     conv.add_argument("--json", action="store_true", help="Output full ConvertResult as JSON")
-    conv.add_argument("--page-breaks", action="store_true", help="Insert '---' page breaks (PDF)")
-    conv.add_argument("--max-pages", type=int, default=None, help="Limit max PDF pages to parse")
-    conv.add_argument("--extract-images", metavar="DIR", help="Extract DOCX images into DIR")
+    conv.add_argument("--page-breaks", action="store_true", help="Insert '---' page/slide breaks")
+    conv.add_argument("--max-pages", type=int, default=None, help="Limit max pages/sheets/slides to parse")
+    conv.add_argument("--extract-images", metavar="DIR", help="Extract embedded images into DIR")
 
     args = parser.parse_args(argv)
     if args.command == "convert":

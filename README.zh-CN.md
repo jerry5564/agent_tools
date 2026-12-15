@@ -4,12 +4,12 @@
 
 # `agent_tools`
 
-**专为闭源商用 AI Agent 与企业级 RAG 打造的零依赖、纯 Python 文档转 Markdown 引擎（`PDF` / `DOCX` / `DOC`）**
+**专为闭源商用 AI Agent 与企业级 RAG 打造的零依赖、纯 Python 文档转 Markdown 引擎（`PDF` / `DOCX` / `DOC` / `XLSX` / `PPTX`）**
 
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![零外部依赖](https://img.shields.io/badge/Dependencies-0%20外部依赖-10B981?style=for-the-badge)](pyproject.toml)
 [![MIT 商用友好](https://img.shields.io/badge/License-MIT%20闭源商用友好-6366F1?style=for-the-badge)](LICENSE)
-[![支持格式](https://img.shields.io/badge/Formats-PDF%20%7C%20DOCX%20%7C%20DOC-F59E0B?style=for-the-badge)](#功能对比矩阵)
+[![支持格式](https://img.shields.io/badge/Formats-PDF%20%7C%20DOCX%20%7C%20DOC%20%7C%20XLSX%20%7C%20PPTX-F59E0B?style=for-the-badge)](#功能对比矩阵)
 
 [English](README.md) · **简体中文** · [Español](README.es.md) · [Français](README.fr.md) · [Русский](README.ru.md) · [العربية](README.ar.md)
 
@@ -42,6 +42,8 @@ agent_tools/
 ├── pdf2md/   # PDF 词法与对象解析器（XRef/XRef流/ObjStm）、Flate/PNG预测器/LZW 解码、ToUnicode CMap、版面与图片提取
 ├── docx2md/  # OOXML ZIP + XML 解析引擎（样式继承、大纲层级、多级编号、合并单元格表格、脚注、DrawingML 与 VML 图片）
 ├── doc2md/   # OLE2 复合文档（MS-CFB FAT/DIFAT/MiniFAT）+ MS-DOC 片段表（PlcPcd）+ 二进制/RTF 图片提取
+├── xlsx2md/  # OOXML 多 Sheet 表格引擎（共享字符串、ISO 日期、百分比、合并单元格对齐、工作表图片提取）
+├── pptx2md/  # OOXML 幻灯片引擎（逐页标题、多级列表、表格、原生图表直转数据表、演讲者备注、图片提取）
 ├── images.py # 纯 Python PNG 编码器、二进制 PNG/JPEG 雕刻提取器、SHA-256 去重与多模态 VLM 图注收集器
 └── agent_interface.py  # 开箱即用的 Agent Tool Schema 与统一调度器
 ```
@@ -58,6 +60,12 @@ agent_tools/
 | **图片提取** | 原生提取 JPEG/JP2，纯手写 PNG 编码器处理 Flate/RGB/Gray/CMYK/Indexed + `/SMask` 透明通道，并按页面坐标插回阅读顺序 | 完整支持现代 DrawingML（`<w:drawing>`）与传统 VML（`<w:pict>`）内嵌图片落盘 | 从 OLE2 `Data`/`WordDocument` 流及 RTF `\pict` 无损提取 PNG/JPEG，并按 `\x01`/`\x08` 锚点插排 |
 | **VLM 多模态图注** | 支持 `image_captioner(bytes, mime) -> str` | 支持 `image_captioner(bytes, mime) -> str` | 支持 `image_captioner(bytes, mime) -> str` |
 | **Agent 容错机制** | 自动检测纯图扫描页并在 `warnings` 返回页码，便于路由 OCR/VLM | 缺失关系或媒体文件优雅降级 | 加密文档检测与伪 `.doc` 容器自动切换 |
+
+| 能力维度 | `xlsx2md`（Excel `.xlsx`） | `pptx2md`（PowerPoint `.pptx`） |
+| :--- | :--- | :--- |
+| **结构与文字** | 多 Sheet 自动分节、合并横幅标题识别、ISO 日期与百分比格式化、公式缓存值读取 | 按真实顺序逐页还原标题、多级项目符号、加粗/斜体、超链接与**演讲者备注（Speaker Notes）** |
+| **表格与图表** | 自动裁剪空行列并对齐合并单元格生成 GFM 表格 | 还原原生表格 + **直接解析 `<c:chart>` 图表 XML 为 Markdown 数据表**（免 OCR 读懂柱状/折线/饼图数值） |
+| **图片与 VLM** | 提取工作表内嵌图片 + `image_captioner` 回调 | 按版面坐标提取幻灯片图片 + `image_captioner` 回调 |
 
 ---
 

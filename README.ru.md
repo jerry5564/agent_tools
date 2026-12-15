@@ -4,7 +4,7 @@
 
 # `agent_tools`
 
-**Движок конвертации документов (`PDF` / `DOCX` / `DOC`) в Markdown на чистом Python без внешних зависимостей — для коммерческих ИИ-агентов и корпоративных RAG-систем**
+**Движок конвертации документов (`PDF` / `DOCX` / `DOC` / `XLSX` / `PPTX`) в Markdown на чистом Python без внешних зависимостей — для коммерческих ИИ-агентов и корпоративных RAG-систем**
 
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![Без зависимостей](https://img.shields.io/badge/Dependencies-0%20Внешних-10B981?style=for-the-badge)](pyproject.toml)

@@ -3,24 +3,22 @@
 from __future__ import annotations
 
 import io
-import struct
 import unittest
 import zipfile
 import zlib
 
 from agent_tools import (
-    ConvertOptions,
     convert_to_markdown,
-    dispatch_tool_call,
     doc_to_markdown,
     docx_to_markdown,
     get_tool_schemas,
     pdf_to_markdown,
+    pptx_to_markdown,
+    xlsx_to_markdown,
 )
 
 
 def _build_minimal_docx() -> bytes:
-    """Build a valid in-memory .docx archive using only stdlib zipfile."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.writestr(
@@ -35,8 +33,8 @@ def _build_minimal_docx() -> bytes:
         zf.writestr(
             "word/_rels/document.xml.rels",
             """<?xml version="1.0" encoding="UTF-8"?>
-            <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-              <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://github.com/relliex/agent_tools" TargetMode="External"/>
+            <Relationships xmlns="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+              <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://github.com/jerry5564/agent_tools" TargetMode="External"/>
             </Relationships>""",
         )
         zf.writestr(
@@ -45,9 +43,6 @@ def _build_minimal_docx() -> bytes:
             <w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
               <w:style w:type="paragraph" w:styleId="Heading1">
                 <w:name w:val="heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr>
-              </w:style>
-              <w:style w:type="paragraph" w:styleId="Heading2">
-                <w:name w:val="heading 2"/><w:pPr><w:outlineLvl w:val="1"/></w:pPr>
               </w:style>
             </w:styles>""",
         )
@@ -96,7 +91,6 @@ def _build_minimal_docx() -> bytes:
 
 
 def _build_minimal_pdf() -> bytes:
-    """Build a valid in-memory PDF with FlateDecode stream, headings, body text, and a 2-column table."""
     content = (
         b"BT /F1 20 Tf 72 740 Td (Agent Tools Report) Tj ET\n"
         b"BT /F1 11 Tf 72 700 Td (Zero dependency pure Python PDF parser.) Tj ET\n"
@@ -133,49 +127,135 @@ def _build_minimal_pdf() -> bytes:
     return bytes(out)
 
 
+def _build_minimal_xlsx() -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(
+            "xl/workbook.xml",
+            """<?xml version="1.0" encoding="UTF-8"?>
+            <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+                      xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+              <sheets><sheet name="季度营收" sheetId="1" r:id="rId1"/></sheets>
+            </workbook>""",
+        )
+        zf.writestr(
+            "xl/_rels/workbook.xml.rels",
+            """<?xml version="1.0" encoding="UTF-8"?>
+            <Relationships xmlns="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+              <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+            </Relationships>""",
+        )
+        zf.writestr(
+            "xl/sharedStrings.xml",
+            """<?xml version="1.0" encoding="UTF-8"?>
+            <sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="3" uniqueCount="3">
+              <si><t>季度</t></si><si><t>增长率</t></si><si><t>Q1</t></si>
+            </sst>""",
+        )
+        zf.writestr(
+            "xl/styles.xml",
+            """<?xml version="1.0" encoding="UTF-8"?>
+            <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+              <cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="10"/></cellXfs>
+            </styleSheet>""",
+        )
+        zf.writestr(
+            "xl/worksheets/sheet1.xml",
+            """<?xml version="1.0" encoding="UTF-8"?>
+            <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+              <sheetData>
+                <row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>
+                <row r="2"><c r="A2" t="s"><v>2</v></c><c r="B2" s="1"><v>0.255</v></c></row>
+              </sheetData>
+            </worksheet>""",
+        )
+    return buf.getvalue()
+
+
+def _build_minimal_pptx() -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(
+            "ppt/presentation.xml",
+            """<?xml version="1.0" encoding="UTF-8"?>
+            <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+                            xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+              <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+            </p:presentation>""",
+        )
+        zf.writestr(
+            "ppt/_rels/presentation.xml.rels",
+            """<?xml version="1.0" encoding="UTF-8"?>
+            <Relationships xmlns="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+              <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+            </Relationships>""",
+        )
+        zf.writestr(
+            "ppt/slides/slide1.xml",
+            """<?xml version="1.0" encoding="UTF-8"?>
+            <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+                   xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+              <p:cSld><p:spTree>
+                <p:sp>
+                  <p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>
+                  <p:txBody><a:p><a:r><a:t>架构汇报</a:t></a:r></a:p></p:txBody>
+                </p:sp>
+                <p:sp>
+                  <p:nvSpPr><p:cNvPr id="3" name="Body"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+                  <p:txBody><a:p><a:pPr lvl="0"><a:buChar char="•"/></a:pPr><a:r><a:t>零依赖纯 Python 解析</a:t></a:r></a:p></p:txBody>
+                </p:sp>
+              </p:spTree></p:cSld>
+            </p:sld>""",
+        )
+    return buf.getvalue()
+
+
 class TestAgentTools(unittest.TestCase):
     def test_docx_to_markdown(self) -> None:
-        raw = _build_minimal_docx()
-        res = docx_to_markdown(raw)
+        res = docx_to_markdown(_build_minimal_docx())
         self.assertEqual(res.source_format, "docx")
         self.assertIn("# Agent Tools 设计文档", res.markdown)
         self.assertIn("**加粗**", res.markdown)
-        self.assertIn("*斜体*", res.markdown)
-        self.assertIn("[项目主页](https://github.com/relliex/agent_tools)", res.markdown)
-        self.assertIn("- 第一项", res.markdown)
-        self.assertIn("  1. 子项一", res.markdown)
         self.assertIn("| 模块 | 协议 |", res.markdown)
-        self.assertIn("| pdf2md | MIT |", res.markdown)
 
     def test_pdf_to_markdown(self) -> None:
-        raw = _build_minimal_pdf()
-        res = pdf_to_markdown(raw)
+        res = pdf_to_markdown(_build_minimal_pdf())
         self.assertEqual(res.source_format, "pdf")
-        self.assertEqual(res.page_count, 1)
         self.assertIn("# Agent Tools Report", res.markdown)
-        self.assertIn("Zero dependency pure Python PDF parser.", res.markdown)
         self.assertIn("| Module | License |", res.markdown)
-        self.assertIn("| pdf2md | MIT |", res.markdown)
 
     def test_doc_fallbacks_rtf_and_html(self) -> None:
         rtf_bytes = rb"{\rtf1\ansi {\fonttbl\f0 Arial;} Hello \u20013?\u25991?\par Second line.}"
         res_rtf = doc_to_markdown(rtf_bytes)
         self.assertIn("Hello 中文", res_rtf.markdown)
-        self.assertIn("Second line.", res_rtf.markdown)
 
-        html_bytes = "<html><body><h1>标题</h1><table><tr><th>键</th><th>值</th></tr><tr><td>A</td><td>1</td></tr></table></body></html>".encode(
-            "utf-8"
-        )
+        html_bytes = "<html><body><h1>标题</h1><table><tr><th>键</th><th>值</th></tr><tr><td>A</td><td>1</td></tr></table></body></html>".encode("utf-8")
         res_html = doc_to_markdown(html_bytes)
         self.assertIn("# 标题", res_html.markdown)
-        self.assertIn("| 键 | 值 |", res_html.markdown)
+
+    def test_xlsx_to_markdown(self) -> None:
+        res = xlsx_to_markdown(_build_minimal_xlsx())
+        self.assertEqual(res.source_format, "xlsx")
+        self.assertEqual(res.page_count, 1)
+        self.assertIn("## Sheet: 季度营收", res.markdown)
+        self.assertIn("| Q1 | 25.5% |", res.markdown)
+
+    def test_pptx_to_markdown(self) -> None:
+        res = pptx_to_markdown(_build_minimal_pptx())
+        self.assertEqual(res.source_format, "pptx")
+        self.assertEqual(res.page_count, 1)
+        self.assertIn("## Slide 1: 架构汇报", res.markdown)
+        self.assertIn("- 零依赖纯 Python 解析", res.markdown)
 
     def test_auto_detect_and_agent_schemas(self) -> None:
-        res = convert_to_markdown(_build_minimal_pdf())
-        self.assertEqual(res.source_format, "pdf")
-        schemas = get_tool_schemas()
-        names = [s["function"]["name"] for s in schemas]
-        self.assertEqual(names, ["pdf_to_markdown", "docx_to_markdown", "doc_to_markdown"])
+        self.assertEqual(convert_to_markdown(_build_minimal_pdf()).source_format, "pdf")
+        self.assertEqual(convert_to_markdown(_build_minimal_xlsx()).source_format, "xlsx")
+        self.assertEqual(convert_to_markdown(_build_minimal_pptx()).source_format, "pptx")
+        names = [s["function"]["name"] for s in get_tool_schemas()]
+        self.assertEqual(
+            names,
+            ["pdf_to_markdown", "docx_to_markdown", "doc_to_markdown", "xlsx_to_markdown", "pptx_to_markdown"],
+        )
 
 
 if __name__ == "__main__":

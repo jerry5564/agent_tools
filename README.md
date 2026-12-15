@@ -4,12 +4,12 @@
 
 # `agent_tools`
 
-**Zero-Dependency, Pure-Python Document-to-Markdown Engine (`PDF` / `DOCX` / `DOC`) Built for Commercial AI Agents & Enterprise RAG**
+**Zero-Dependency, Pure-Python Document-to-Markdown Engine (`PDF` / `DOCX` / `DOC` / `XLSX` / `PPTX`) Built for Commercial AI Agents & Enterprise RAG**
 
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![Dependencies: Zero](https://img.shields.io/badge/Dependencies-0%20External-10B981?style=for-the-badge)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/License-MIT%20(Commercial%20Safe)-6366F1?style=for-the-badge)](LICENSE)
-[![Formats: PDF DOCX DOC](https://img.shields.io/badge/Formats-PDF%20%7C%20DOCX%20%7C%20DOC-F59E0B?style=for-the-badge)](#feature-matrix)
+[![Formats: PDF DOCX DOC](https://img.shields.io/badge/Formats-PDF%20%7C%20DOCX%20%7C%20DOC%20%7C%20XLSX%20%7C%20PPTX-F59E0B?style=for-the-badge)](#feature-matrix)
 
 **English** · [简体中文](README.zh-CN.md) · [Español](README.es.md) · [Français](README.fr.md) · [Русский](README.ru.md) · [العربية](README.ar.md)
 
@@ -42,6 +42,8 @@ agent_tools/
 ├── pdf2md/   # PDF Lexer, XRef/XRef-Stream & ObjStm, Flate/PNG-Predictor/LZW, ToUnicode CMap, Layout & PNG/JPEG Extractor
 ├── docx2md/  # OOXML ZIP + XML Engine (styles, outlineLvl, numbering, merged tables, footnotes, DrawingML & VML images)
 ├── doc2md/   # OLE2 Compound File (MS-CFB FAT/DIFAT/MiniFAT) + MS-DOC Piece Table (PlcPcd) + Binary/RTF Image Carver
+├── xlsx2md/  # OOXML Multi-Sheet Excel Engine (sharedStrings, ISO dates, percentages, merged cells & images)
+├── pptx2md/  # OOXML PowerPoint Engine (slides, bullet levels, tables, native chart-to-table, speaker notes & images)
 ├── images.py # Pure-Python PNG Encoder, Binary PNG/JPEG Carver, SHA-256 Deduplicator & VLM Captioner Collector
 └── agent_interface.py  # Ready-to-register Agent Tool Schemas & Unified Dispatcher
 ```
@@ -58,6 +60,12 @@ agent_tools/
 | **Image Extraction** | Native JPEG/JP2 + pure-Python PNG encoding for Flate/RGB/Gray/CMYK/Indexed + `/SMask` alpha, interleaved by page Y-coordinate | Modern DrawingML (`<w:drawing>`) & legacy VML (`<w:pict>`) images | Binary carving of PNG/JPEG from OLE2 `Data`/`WordDocument` streams & RTF `\pict`, anchored at `\x01`/`\x08` |
 | **VLM Captioning Hook** | `image_captioner(bytes, mime) -> str` | `image_captioner(bytes, mime) -> str` | `image_captioner(bytes, mime) -> str` |
 | **Agent Safeguards** | Auto-detects scanned image-only pages in `warnings` for OCR/VLM routing | Graceful fallback for missing relationships/media | Detects password-encrypted `.doc` & mismatched containers |
+
+| Capability | `xlsx2md` (Excel `.xlsx`) | `pptx2md` (PowerPoint `.pptx`) |
+| :--- | :--- | :--- |
+| **Structure & Text** | Multi-sheet headings, merged title banners, ISO dates, percentages & cached formula values | True slide ordering, titles, nested bullet hierarchy, bold/italic, hyperlinks & **Speaker Notes** |
+| **Tables & Charts** | Full GFM tables with merged-cell alignment | Native tables (`hMerge`/`vMerge`) + **native chart XML (`<c:chart>`) converted directly into Markdown data tables** |
+| **Images & VLM** | Extracts worksheet drawing images + `image_captioner` hook | Extracts slide images in reading order + `image_captioner` hook |
 
 ---
 

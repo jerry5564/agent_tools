@@ -4,7 +4,7 @@
 
 # `agent_tools`
 
-**Moteur pur Python sans aucune dépendance pour convertir `PDF` / `DOCX` / `DOC` en Markdown, conçu pour les Agents IA commerciaux et le RAG d'entreprise**
+**Moteur pur Python sans aucune dépendance pour convertir `PDF` / `DOCX` / `DOC` / `XLSX` / `PPTX` en Markdown, conçu pour les Agents IA commerciaux et le RAG d'entreprise**
 
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![Zéro Dépendance](https://img.shields.io/badge/Dependencies-0%20Externe-10B981?style=for-the-badge)](pyproject.toml)
