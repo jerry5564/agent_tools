@@ -272,10 +272,13 @@ class FontDecoder:
 
     def decode(self, raw: bytes) -> str:
         if self.cmap is not None:
-            return self.cmap.decode_bytes(raw)
+            return _normalize_ligatures(self.cmap.decode_bytes(raw))
+        if self.base_encoding not in ("cp1252", "mac_roman"):
+            # Predefined CJK CMap encoding (e.g. GBK-EUC-H, 90ms-RKSJ-H, UniJIS-UTF16-H)
+            return _normalize_ligatures(raw.decode(self.base_encoding, errors="replace"))
         if self.is_cid and len(raw) >= 2 and len(raw) % 2 == 0:
             # Identity-H without ToUnicode: best-effort UTF-16BE
-            return raw.decode("utf-16-be", errors="replace")
+            return _normalize_ligatures(raw.decode("utf-16-be", errors="replace"))
         if self.differences:
             out: list[str] = []
             for b in raw:
@@ -283,11 +286,79 @@ class FontDecoder:
                     out.append(self.differences[b])
                 else:
                     out.append(bytes([b]).decode(self.base_encoding, errors="replace"))
-            return "".join(out)
-        return raw.decode(self.base_encoding, errors="replace")
+            return _normalize_ligatures("".join(out))
+        return _normalize_ligatures(raw.decode(self.base_encoding, errors="replace"))
+
+
+_LIGATURE_TABLE = str.maketrans({
+    "ﬀ": "ff",
+    "ﬁ": "fi",
+    "ﬂ": "fl",
+    "ﬃ": "ffi",
+    "ﬄ": "ffl",
+    "ﬅ": "st",
+    "ﬆ": "st",
+})
+
+
+def _normalize_ligatures(text: str) -> str:
+    return text.translate(_LIGATURE_TABLE)
+
+
+_CJK_ENCODING_MAP: dict[str, str] = {
+    # Simplified Chinese
+    "GBK-EUC-H": "gb18030",
+    "GBK-EUC-V": "gb18030",
+    "GBpc-EUC-H": "gb18030",
+    "GBpc-EUC-V": "gb18030",
+    "GB-EUC-H": "gb18030",
+    "GB-EUC-V": "gb18030",
+    "GBK2K-H": "gb18030",
+    "GBK2K-V": "gb18030",
+    "UniGB-UTF16-H": "utf-16-be",
+    "UniGB-UTF16-V": "utf-16-be",
+    "UniGB-UCS2-H": "utf-16-be",
+    "UniGB-UCS2-V": "utf-16-be",
+    # Traditional Chinese
+    "B5pc-H": "big5hkscs",
+    "B5pc-V": "big5hkscs",
+    "ETen-B5-H": "big5hkscs",
+    "ETen-B5-V": "big5hkscs",
+    "HKscs-B5-H": "big5hkscs",
+    "HKscs-B5-V": "big5hkscs",
+    "UniCNS-UTF16-H": "utf-16-be",
+    "UniCNS-UTF16-V": "utf-16-be",
+    "UniCNS-UCS2-H": "utf-16-be",
+    "UniCNS-UCS2-V": "utf-16-be",
+    # Japanese
+    "90ms-RKSJ-H": "cp932",
+    "90ms-RKSJ-V": "cp932",
+    "90msp-RKSJ-H": "cp932",
+    "90msp-RKSJ-V": "cp932",
+    "83pv-RKSJ-H": "cp932",
+    "RKSJ-H": "cp932",
+    "RKSJ-V": "cp932",
+    "EUC-H": "euc_jp",
+    "EUC-V": "euc_jp",
+    "UniJIS-UTF16-H": "utf-16-be",
+    "UniJIS-UTF16-V": "utf-16-be",
+    "UniJIS-UCS2-H": "utf-16-be",
+    "UniJIS-UCS2-V": "utf-16-be",
+    # Korean
+    "KSCms-UHC-H": "cp949",
+    "KSCms-UHC-V": "cp949",
+    "KSC-EUC-H": "cp949",
+    "KSC-EUC-V": "cp949",
+    "UniKS-UTF16-H": "utf-16-be",
+    "UniKS-UTF16-V": "utf-16-be",
+    "UniKS-UCS2-H": "utf-16-be",
+    "UniKS-UCS2-V": "utf-16-be",
+}
 
 
 def _map_encoding_name(name: str) -> str:
+    if name in _CJK_ENCODING_MAP:
+        return _CJK_ENCODING_MAP[name]
     if name == "MacRomanEncoding":
         return "mac_roman"
     if name in ("WinAnsiEncoding", "PDFDocEncoding", "StandardEncoding"):

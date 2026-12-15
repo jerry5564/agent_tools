@@ -73,6 +73,7 @@ class VisualLine:
     is_italic: bool
     spans: list[TextSpan]
     text: str
+    col_id: int = 0
 
 
 def _parse_content_tokens(stream_bytes: bytes) -> list[Any]:
@@ -419,7 +420,7 @@ def extract_page_spans(
     return spans, count
 
 
-def group_spans_into_lines(spans: list[TextSpan]) -> list[VisualLine]:
+def _group_span_subset(spans: list[TextSpan], col_id: int = 0) -> list[VisualLine]:
     clean_spans = [s for s in spans if s.text]
     if not clean_spans:
         return []
@@ -473,9 +474,89 @@ def group_spans_into_lines(spans: list[TextSpan]) -> list[VisualLine]:
                 is_italic=(italic_chars / total_chars) >= 0.7,
                 spans=row,
                 text=merged_text,
+                col_id=col_id,
             )
         )
     return visual_lines
+
+
+def _detect_two_column_split(spans: list[TextSpan]) -> tuple[float, float, float] | None:
+    """Detect a clean two-column vertical gutter: returns (split_x, y_bot, y_top) or None."""
+    if len(spans) < 24:
+        return None
+    min_x = min(s.x for s in spans)
+    max_x = max(s.end_x for s in spans)
+    page_w = max_x - min_x
+    if page_w < 300.0:
+        return None
+
+    best: tuple[float, float, float, float] | None = None
+    start_gx = min_x + page_w * 0.42
+    end_gx = min_x + page_w * 0.58
+    gx = start_gx
+    while gx <= end_gx:
+        # Allow a small 12pt tolerance on estimated end_x, while flagging truly wide crossing spans (>24pt past gx)
+        left_s = [s for s in spans if s.x < gx - 4.0 and s.end_x <= gx + 14.0]
+        right_s = [s for s in spans if s.x >= gx - 2.0]
+        if len(left_s) >= 10 and len(right_s) >= 10:
+            left_ys = {round(s.y / 6.0) for s in left_s}
+            right_ys = {round(s.y / 6.0) for s in right_s}
+            overlap_ys = left_ys & right_ys
+            if len(overlap_ys) >= 8:
+                y_bot = min(overlap_ys) * 6.0 - 6.0
+                y_top = max(overlap_ys) * 6.0 + 6.0
+                band = [s for s in spans if y_bot <= s.y <= y_top]
+                b_left = [s for s in band if s.x < gx - 4.0 and s.end_x <= gx + 14.0]
+                b_right = [s for s in band if s.x >= gx - 2.0]
+                b_cross = [s for s in band if s.x < gx - 4.0 and s.end_x > gx + 14.0]
+                if band and (len(b_cross) / len(band)) < 0.08 and len(b_left) >= 8 and len(b_right) >= 8:
+                    l_xs = sorted(s.x for s in b_left)
+                    l_ends = sorted(s.end_x for s in b_left)
+                    r_xs = sorted(s.x for s in b_right)
+                    r_ends = sorted(s.end_x for s in b_right)
+                    l_width = l_ends[int(len(l_ends) * 0.9)] - l_xs[int(len(l_xs) * 0.1)]
+                    r_width = r_ends[int(len(r_ends) * 0.9)] - r_xs[int(len(r_xs) * 0.1)]
+                    # Check that right column has a consistent left margin past gx and real prose width
+                    r_margin = r_xs[int(len(r_xs) * 0.1)]
+                    l_right_edge = l_ends[int(len(l_ends) * 0.85)]
+                    # Require both columns to look like prose (median line span width >= 60pt or >= 120pt col width)
+                    if l_width >= 120.0 and r_width >= 120.0 and (r_margin - l_right_edge) >= 2.0:
+                        score = len(overlap_ys) * 10.0 + (r_margin - l_right_edge) - len(b_cross) * 25.0
+                        if best is None or score > best[0]:
+                            best = (score, gx, y_bot, y_top)
+        gx += 4.0
+
+    if best is None:
+        return None
+    return (best[1], best[2], best[3])
+
+
+def group_spans_into_lines(spans: list[TextSpan]) -> list[VisualLine]:
+    clean_spans = [s for s in spans if s.text]
+    if not clean_spans:
+        return []
+
+    split = _detect_two_column_split(clean_spans)
+    if split is None:
+        return _group_span_subset(clean_spans, col_id=0)
+
+    gx, y_bot, y_top = split
+    top_spans = [s for s in clean_spans if s.y > y_top]
+    bot_spans = [s for s in clean_spans if s.y < y_bot]
+    mid_spans = [s for s in clean_spans if y_bot <= s.y <= y_top]
+    left_spans = [s for s in mid_spans if s.x < gx - 4.0 and s.end_x <= gx + 14.0]
+    right_spans = [s for s in mid_spans if s.x >= gx - 2.0]
+    cross_spans = [s for s in mid_spans if s.x < gx - 4.0 and s.end_x > gx + 14.0]
+
+    # Emit Top -> Left Column -> Right Column -> Bottom (any rare crossing spans attach to nearest zone)
+    lines: list[VisualLine] = []
+    lines.extend(_group_span_subset(top_spans, col_id=0))
+    lines.extend(_group_span_subset(left_spans, col_id=1))
+    lines.extend(_group_span_subset(right_spans, col_id=2))
+    if cross_spans:
+        lines.extend(_group_span_subset(cross_spans, col_id=3))
+    lines.extend(_group_span_subset(bot_spans, col_id=4))
+    return lines
 
 
 def _split_line_into_cells(line: VisualLine) -> list[tuple[float, str]]:
@@ -511,6 +592,8 @@ def _detect_table_block(lines: list[VisualLine], start_idx: int) -> tuple[str | 
     table_rows_raw: list[list[tuple[float, str]]] = [first_cells]
     idx = start_idx + 1
     while idx < len(lines):
+        if lines[idx].col_id != lines[idx - 1].col_id:
+            break
         prev_y = lines[idx - 1].y
         cur_y = lines[idx].y
         if (prev_y - cur_y) > lines[idx - 1].font_size * 3.0:
@@ -664,7 +747,7 @@ def render_pages_to_markdown(
 
             if prev_line is not None:
                 vgap = prev_line.y - ln.y
-                if vgap > prev_line.font_size * 1.75:
+                if ln.col_id != prev_line.col_id or vgap > prev_line.font_size * 1.75 or vgap < -prev_line.font_size * 1.5:
                     flush_para()
             if not para_buf:
                 para_y = ln.y
@@ -674,14 +757,19 @@ def render_pages_to_markdown(
 
         flush_para()
 
-        # Interleave extracted images at their vertical position on the page
+        # Interleave extracted images without breaking multi-column reading order
         p_imgs = pages_images[p_idx] if pages_images and p_idx < len(pages_images) else []
-        for img in p_imgs:
-            positioned_blocks.append((img.y, img.markdown))
-
-        # Stable sort top-to-bottom (higher y first)
-        positioned_blocks.sort(key=lambda pair: -pair[0])
-        blocks = [blk for _, blk in positioned_blocks if blk]
+        has_multi_col = any(ln.col_id in (1, 2) for ln in plines)
+        if not has_multi_col:
+            for img in p_imgs:
+                positioned_blocks.append((img.y, img.markdown))
+            positioned_blocks.sort(key=lambda pair: -pair[0])
+            blocks = [blk for _, blk in positioned_blocks if blk]
+        else:
+            blocks = [blk for _, blk in positioned_blocks if blk]
+            for img in sorted(p_imgs, key=lambda im: -im.y):
+                if img.markdown:
+                    blocks.append(img.markdown)
         if blocks:
             page_outputs.append("\n\n".join(blocks))
 

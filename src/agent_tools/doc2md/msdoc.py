@@ -34,35 +34,77 @@ def parse_msdoc_binary(
     n_fib = struct.unpack_from("<H", word_doc, 0x02)[0]
     flags = struct.unpack_from("<H", word_doc, 0x0A)[0]
 
-    if w_ident != 0xA5EC:
-        warnings.append(f"Unexpected Word FIB signature 0x{w_ident:04X}; attempting best-effort parse.")
-
     f_encrypted = bool(flags & 0x0100)
     f_which_tbl_stm = bool(flags & 0x0200)
+    f_complex = bool(flags & 0x0004)
     if f_encrypted:
         raise ValueError("Encrypted/password-protected .doc files cannot be decrypted without the password.")
 
-    table_name = "1Table" if f_which_tbl_stm else "0Table"
-    if not cfb.has_stream(table_name):
-        alt = "0Table" if table_name == "1Table" else "1Table"
-        if cfb.has_stream(alt):
-            table_name = alt
-        else:
-            raise ValueError(f"Missing table stream ({table_name}) in .doc file.")
-
-    table_stm = cfb.read_stream(table_name)
-    ccp_text = struct.unpack_from("<I", word_doc, 0x004C)[0]
     meta["n_fib"] = n_fib
-    meta["table_stream"] = table_name
+    main_text = ""
 
-    fc_clx = struct.unpack_from("<I", word_doc, 0x01A2)[0]
-    lcb_clx = struct.unpack_from("<I", word_doc, 0x01A6)[0]
-    if fc_clx + lcb_clx > len(table_stm) or lcb_clx == 0:
-        raise ValueError("Invalid Clx offset/length in Word FIB.")
+    # Word 6.0 / Word 95 (nFib < 0x00C1 or wIdent == 0xA5DC): no 0Table/1Table stream
+    if w_ident == 0xA5DC or n_fib < 0x00C1:
+        meta["word_version"] = "Word6/95"
+        fc_min = struct.unpack_from("<I", word_doc, 0x0018)[0]
+        fc_mac = struct.unpack_from("<I", word_doc, 0x001C)[0]
+        ccp_text = struct.unpack_from("<I", word_doc, 0x0034)[0]
+        if f_complex and len(word_doc) >= 0x0168:
+            fc_clx = struct.unpack_from("<I", word_doc, 0x0160)[0]
+            lcb_clx = struct.unpack_from("<I", word_doc, 0x0164)[0]
+            if lcb_clx > 0 and fc_clx + lcb_clx <= len(word_doc):
+                try:
+                    full_text = _extract_text_from_clx(word_doc, word_doc[fc_clx : fc_clx + lcb_clx], word6=True)
+                    main_text = full_text[:ccp_text] if ccp_text > 0 else full_text
+                except ValueError:
+                    main_text = ""
+        if not main_text and 0 < fc_min < fc_mac <= len(word_doc):
+            raw_txt = word_doc[fc_min:fc_mac]
+            main_text = raw_txt.decode("cp1252", errors="replace")
+            if ccp_text > 0 and len(main_text) > ccp_text:
+                main_text = main_text[:ccp_text]
+    else:
+        if w_ident != 0xA5EC:
+            warnings.append(f"Unexpected Word FIB signature 0x{w_ident:04X}; attempting best-effort parse.")
 
-    clx = table_stm[fc_clx : fc_clx + lcb_clx]
-    full_text = _extract_text_from_clx(word_doc, clx)
-    main_text = full_text[:ccp_text] if ccp_text > 0 else full_text
+        table_name = "1Table" if f_which_tbl_stm else "0Table"
+        if not cfb.has_stream(table_name):
+            alt = "0Table" if table_name == "1Table" else "1Table"
+            if cfb.has_stream(alt):
+                table_name = alt
+            else:
+                table_name = ""
+
+        ccp_text = struct.unpack_from("<I", word_doc, 0x004C)[0]
+        meta["table_stream"] = table_name
+
+        if table_name:
+            table_stm = cfb.read_stream(table_name)
+            fc_clx = struct.unpack_from("<I", word_doc, 0x01A2)[0]
+            lcb_clx = struct.unpack_from("<I", word_doc, 0x01A6)[0]
+            if lcb_clx > 0 and fc_clx + lcb_clx <= len(table_stm):
+                clx = table_stm[fc_clx : fc_clx + lcb_clx]
+                try:
+                    full_text = _extract_text_from_clx(word_doc, clx, word6=False)
+                    main_text = full_text[:ccp_text] if ccp_text > 0 else full_text
+                except ValueError:
+                    main_text = ""
+
+        # Fallback: direct fcMin..fcMac slice from WordDocument if Clx was absent or non-standard
+        if not main_text:
+            fc_min = struct.unpack_from("<I", word_doc, 0x0018)[0]
+            fc_mac = struct.unpack_from("<I", word_doc, 0x001C)[0]
+            if 0 < fc_min < fc_mac <= len(word_doc):
+                raw_slice = word_doc[fc_min:fc_mac]
+                # Heuristic: UTF-16LE has many zero high-bytes for ASCII text
+                null_ratio = raw_slice[1::2].count(0) / max(1, len(raw_slice) // 2)
+                if len(raw_slice) >= 4 and null_ratio > 0.35:
+                    main_text = raw_slice.decode("utf-16-le", errors="replace")
+                else:
+                    main_text = raw_slice.decode("cp1252", errors="replace")
+                if ccp_text > 0 and len(main_text) > ccp_text:
+                    main_text = main_text[:ccp_text]
+                warnings.append("Used direct WordDocument fcMin..fcMac fallback (non-standard Clx).")
 
     # Extract embedded PNG/JPEG images from Data / WordDocument / Pictures streams
     collector = ImageCollector(opts, prefix="doc_img")
@@ -82,7 +124,7 @@ def parse_msdoc_binary(
     return md, meta, warnings, collector.saved_paths
 
 
-def _extract_text_from_clx(word_doc: bytes, clx: bytes) -> str:
+def _extract_text_from_clx(word_doc: bytes, clx: bytes, *, word6: bool = False) -> str:
     pos = 0
     n = len(clx)
 
@@ -114,17 +156,20 @@ def _extract_text_from_clx(word_doc: bytes, clx: bytes) -> str:
             continue
         pcd_off = pcd_base + i * 8
         fc_compressed = struct.unpack_from("<I", plc_pcd, pcd_off + 2)[0]
-        is_compressed = bool(fc_compressed & 0x40000000)
-        fc = fc_compressed & 0x3FFFFFFF
-
-        if is_compressed:
-            byte_off = fc // 2
-            raw_slice = word_doc[byte_off : byte_off + char_count]
+        if word6:
+            raw_slice = word_doc[fc_compressed : fc_compressed + char_count]
             pieces.append(raw_slice.decode("cp1252", errors="replace"))
         else:
-            byte_off = fc
-            raw_slice = word_doc[byte_off : byte_off + char_count * 2]
-            pieces.append(raw_slice.decode("utf-16-le", errors="replace"))
+            is_compressed = bool(fc_compressed & 0x40000000)
+            fc = fc_compressed & 0x3FFFFFFF
+            if is_compressed:
+                byte_off = fc // 2
+                raw_slice = word_doc[byte_off : byte_off + char_count]
+                pieces.append(raw_slice.decode("cp1252", errors="replace"))
+            else:
+                byte_off = fc
+                raw_slice = word_doc[byte_off : byte_off + char_count * 2]
+                pieces.append(raw_slice.decode("utf-16-le", errors="replace"))
 
     return "".join(pieces)
 

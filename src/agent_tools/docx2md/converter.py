@@ -27,6 +27,7 @@ _DC_NS = "http://purl.org/dc/elements/1.1/"
 _V_NS = "urn:schemas-microsoft-com:vml"
 _M_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math"
 _ASVG_NS = "http://schemas.microsoft.com/office/drawing/2016/SVG/main"
+_MC_NS = "http://schemas.openxmlformats.org/markup-compatibility/2006"
 
 W = f"{{{_W_NS}}}"
 R = f"{{{_R_NS}}}"
@@ -36,6 +37,7 @@ DC = f"{{{_DC_NS}}}"
 V = f"{{{_V_NS}}}"
 M = f"{{{_M_NS}}}"
 ASVG = f"{{{_ASVG_NS}}}"
+MC = f"{{{_MC_NS}}}"
 
 _MONO_FONTS = frozenset(
     {
@@ -645,14 +647,41 @@ class _DocxContext:
 
         return format_markdown_table(grid)
 
-    def convert(self) -> str:
-        doc_root = self._read_xml("word/document.xml")
-        if doc_root is None:
-            raise ValueError("Invalid DOCX file: missing word/document.xml.")
-        body = doc_root.find(f"{W}body")
-        if body is None:
-            return ""
+    def _iter_block_elements(self, container: ET.Element):
+        """Yield <w:p> and <w:tbl> recursively across <w:sdt>, <w:ins>, <w:smartTag>, <w:customXml>, and textboxes."""
+        for child in container:
+            tag = child.tag
+            if tag == f"{W}del":
+                continue
+            if tag in (f"{W}p", f"{W}tbl"):
+                yield child
+                # Also yield any textboxes (<w:txbxContent>) embedded inside a paragraph (skipping mc:Fallback duplicates)
+                if tag == f"{W}p":
+                    yield from self._iter_textboxes(child)
+            elif tag == f"{W}sdt":
+                sdt_content = child.find(f"{W}sdtContent")
+                if sdt_content is not None:
+                    yield from self._iter_block_elements(sdt_content)
+            elif tag in (f"{W}ins", f"{W}smartTag", f"{W}customXml", f"{W}sdtContent"):
+                yield from self._iter_block_elements(child)
 
+    def _iter_textboxes(self, elem: ET.Element):
+        """Extract <w:p>/<w:tbl> inside <w:txbxContent>, preferring <mc:Choice> over <mc:Fallback>."""
+        for child in elem:
+            if child.tag == f"{MC}AlternateContent":
+                choice = child.find(f"{MC}Choice")
+                if choice is not None:
+                    yield from self._iter_textboxes(choice)
+                else:
+                    fb = child.find(f"{MC}Fallback")
+                    if fb is not None:
+                        yield from self._iter_textboxes(fb)
+            elif child.tag == f"{W}txbxContent":
+                yield from self._iter_block_elements(child)
+            elif child.tag != f"{W}del":
+                yield from self._iter_textboxes(child)
+
+    def _render_container_blocks(self, container: ET.Element) -> list[str]:
         blocks: list[str] = []
         code_buf: list[str] = []
         list_buf: list[str] = []
@@ -667,7 +696,7 @@ class _DocxContext:
                 blocks.append("\n".join(list_buf))
                 list_buf.clear()
 
-        for child in body:
+        for child in self._iter_block_elements(container):
             if child.tag == f"{W}tbl":
                 flush_code()
                 flush_list()
@@ -684,7 +713,6 @@ class _DocxContext:
             pstyle = ppr.find(f"{W}pStyle") if ppr is not None else None
             style_id = _attr(pstyle, "val")
 
-            # Code block paragraph
             if self.is_code_style(style_id):
                 flush_list()
                 raw_line = self.render_paragraph_inline(child, suppress_format=True)
@@ -692,7 +720,6 @@ class _DocxContext:
                 continue
             flush_code()
 
-            # Heading paragraph
             heading_lvl = self.get_heading_level(child, style_id)
             if heading_lvl > 0:
                 flush_list()
@@ -701,7 +728,6 @@ class _DocxContext:
                     blocks.append(f"{'#' * heading_lvl} {text}")
                 continue
 
-            # List item paragraph
             list_info = self.get_list_info(child, style_id)
             if list_info is not None:
                 num_id, ilvl, is_ordered = list_info
@@ -711,7 +737,6 @@ class _DocxContext:
                     if is_ordered:
                         key = (num_id, ilvl)
                         self.list_counters[key] = self.list_counters.get(key, 0) + 1
-                        # Reset deeper levels
                         for k in list(self.list_counters.keys()):
                             if k[0] == num_id and k[1] > ilvl:
                                 del self.list_counters[k]
@@ -722,7 +747,6 @@ class _DocxContext:
                 continue
             flush_list()
 
-            # Blockquote paragraph
             text = self.render_paragraph_inline(child).strip()
             if not text:
                 continue
@@ -734,6 +758,48 @@ class _DocxContext:
 
         flush_code()
         flush_list()
+        return blocks
+
+    def _collect_headers_footers(self, prefix: str) -> list[str]:
+        parts = sorted(
+            n for n in self.zf.namelist()
+            if n.startswith(f"word/{prefix}") and n.endswith(".xml")
+        )
+        seen: set[str] = set()
+        collected: list[str] = []
+        for part in parts:
+            root = self._read_xml(part)
+            if root is None:
+                continue
+            for blk in self._render_container_blocks(root):
+                clean_b = blk.strip()
+                # Skip standalone page number artifacts
+                if not clean_b or re.fullmatch(r"(?:page\s*)?\d+(?:\s*(?:/|of)\s*\d+)?", clean_b, re.I):
+                    continue
+                if clean_b not in seen:
+                    seen.add(clean_b)
+                    collected.append(clean_b)
+        return collected
+
+    def convert(self) -> str:
+        doc_root = self._read_xml("word/document.xml")
+        if doc_root is None:
+            raise ValueError("Invalid DOCX file: missing word/document.xml.")
+        body = doc_root.find(f"{W}body")
+        if body is None:
+            return ""
+
+        body_blocks = self._render_container_blocks(body)
+        blocks: list[str] = []
+
+        # Include substantive headers/footers (deduplicated, page numbers stripped)
+        header_blocks = self._collect_headers_footers("header")
+        footer_blocks = self._collect_headers_footers("footer")
+        if header_blocks:
+            blocks.extend(header_blocks)
+        blocks.extend(body_blocks)
+        if footer_blocks:
+            blocks.extend(footer_blocks)
 
         # Append footnotes and endnotes
         notes_section: list[str] = []
