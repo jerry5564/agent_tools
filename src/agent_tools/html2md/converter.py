@@ -592,4 +592,5 @@ def html_to_markdown(
         metadata=metadata,
         warnings=[],
         extracted_images=collector.saved_paths,
+        images=collector.image_assets,
     )

@@ -121,7 +121,7 @@ def parse_msdoc_binary(
             image_mds.append(md_ref)
 
     md = _word_text_to_markdown(main_text, image_mds)
-    return md, meta, warnings, collector.saved_paths
+    return md, meta, warnings, collector.saved_paths, collector.image_assets
 
 
 def _extract_text_from_clx(word_doc: bytes, clx: bytes, *, word6: bool = False) -> str:
@@ -499,6 +499,7 @@ def parse_rtf_to_markdown(
         {"detected_container": "rtf"},
         ["Input .doc file is actually RTF format; parsed with built-in RTF engine."],
         collector.saved_paths,
+        collector.image_assets,
     )
 
 
@@ -576,7 +577,7 @@ class _SimpleHtmlToMd(HTMLParser):
             self._buf.append(html.unescape(data))
 
 
-def parse_html_doc_to_markdown(raw: bytes) -> tuple[str, dict[str, Any], list[str], list[str]]:
+def parse_html_doc_to_markdown(raw: bytes, options: ConvertOptions | None = None) -> tuple[str, dict[str, Any], list[str], list[str]]:
     for enc in ("utf-8", "gb18030", "latin1"):
         try:
             text = raw.decode(enc)
@@ -593,5 +594,6 @@ def parse_html_doc_to_markdown(raw: bytes) -> tuple[str, dict[str, Any], list[st
         "\n\n".join(parser.blocks),
         {"detected_container": "html"},
         ["Input .doc file is actually HTML format; parsed with built-in HTML fallback."],
+        [],
         [],
     )

@@ -15,7 +15,7 @@ PageRenderer = Callable[[bytes, int], bytes]
 class ConvertOptions:
     """Configuration options shared across document converters."""
 
-    extract_images: bool = False
+    extract_images: bool = True
     image_output_dir: str | Path | None = None
     image_captioner: ImageCaptioner | None = None
     include_page_breaks: bool = False

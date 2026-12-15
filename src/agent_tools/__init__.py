@@ -38,7 +38,7 @@ from .xls2md import xls_to_markdown
 from .vision import make_openai_vision_captioner
 from .xlsx2md import xlsx_to_markdown
 
-__version__ = "0.4.1"
+__version__ = "0.4.2"
 
 __all__ = [
     "__version__",

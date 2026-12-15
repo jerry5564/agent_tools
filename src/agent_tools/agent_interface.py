@@ -33,8 +33,8 @@ def get_tool_schemas() -> list[dict[str, Any]]:
         },
         "extract_images": {
             "type": "boolean",
-            "description": "Whether to extract embedded images (PNG/JPEG/SVG) to image_output_dir.",
-            "default": False,
+            "description": "Whether to extract embedded images as Vision-ready base64 data URIs in images (and optionally save to image_output_dir).",
+            "default": True,
         },
         "image_output_dir": {
             "type": "string",
@@ -313,7 +313,7 @@ def dispatch_tool_call(
         return file_to_images(file_path, options=r_opts).to_dict()
 
     options = ConvertOptions(
-        extract_images=bool(args.get("extract_images", False)),
+        extract_images=bool(args.get("extract_images", True)),
         image_output_dir=args.get("image_output_dir"),
         image_captioner=image_captioner,
         include_page_breaks=bool(args.get("include_page_breaks", False)),

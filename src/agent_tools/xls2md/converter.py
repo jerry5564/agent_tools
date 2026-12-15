@@ -523,4 +523,5 @@ def xls_to_markdown(
         },
         warnings=warnings,
         extracted_images=collector.saved_paths,
+        images=collector.image_assets,
     )

@@ -402,4 +402,5 @@ def pptx_to_markdown(
             metadata=ctx.get_metadata(),
             warnings=ctx.warnings,
             extracted_images=ctx.image_collector.saved_paths,
+            images=ctx.image_collector.image_assets,
         )

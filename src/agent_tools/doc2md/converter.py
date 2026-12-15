@@ -20,7 +20,7 @@ def doc_to_markdown(
     head = raw[:512].lstrip()
 
     if raw.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
-        md, meta, warnings, images = parse_msdoc_binary(raw, options=opts)
+        md, meta, warnings, saved_paths, image_assets = parse_msdoc_binary(raw, options=opts)
         if opts.normalize_whitespace:
             md = clean_markdown(md)
         return ConvertResult(
@@ -30,7 +30,8 @@ def doc_to_markdown(
             page_count=0,
             metadata=meta,
             warnings=warnings,
-            extracted_images=images,
+            extracted_images=saved_paths,
+            images=image_assets,
         )
 
     if raw.startswith(b"PK\x03\x04"):
@@ -40,7 +41,7 @@ def doc_to_markdown(
         return res
 
     if head.startswith(b"{\\rtf"):
-        md, meta, warnings, images = parse_rtf_to_markdown(raw, options=opts)
+        md, meta, warnings, saved_paths, image_assets = parse_rtf_to_markdown(raw, options=opts)
         if opts.normalize_whitespace:
             md = clean_markdown(md)
         return ConvertResult(
@@ -50,12 +51,13 @@ def doc_to_markdown(
             page_count=0,
             metadata=meta,
             warnings=warnings,
-            extracted_images=images,
+            extracted_images=saved_paths,
+            images=image_assets,
         )
 
     lower_head = head[:256].lower()
     if b"<html" in lower_head or b"<!doctype html" in lower_head or b"<body" in lower_head:
-        md, meta, warnings, images = parse_html_doc_to_markdown(raw)
+        md, meta, warnings, saved_paths, image_assets = parse_html_doc_to_markdown(raw, options=opts)
         if opts.normalize_whitespace:
             md = clean_markdown(md)
         return ConvertResult(
@@ -65,7 +67,8 @@ def doc_to_markdown(
             page_count=0,
             metadata=meta,
             warnings=warnings,
-            extracted_images=images,
+            extracted_images=saved_paths,
+            images=image_assets,
         )
 
     raise ValueError("Unrecognized .doc format: expected OLE2 binary, RTF, HTML, or DOCX header.")

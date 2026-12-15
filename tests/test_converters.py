@@ -598,5 +598,44 @@ class TestAgentTools(unittest.TestCase):
         self.assertIn("text", types)
         self.assertIn("image_url", types)
 
+
+    def test_docx_and_doc_default_image_extraction_for_vlm(self) -> None:
+        from agent_tools.images import encode_png
+
+        png = encode_png(bytes([255, 0, 0] * 4), 2, 2, color_type=2)
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr(
+                "word/_rels/document.xml.rels",
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/chart.png"/>'
+                '</Relationships>',
+            )
+            zf.writestr("word/media/chart.png", png)
+            zf.writestr(
+                "word/document.xml",
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+                'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+                'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+                '<w:body><w:p><w:r><w:t>Architecture Diagram:</w:t></w:r>'
+                '<w:r><w:drawing><a:blip r:embed="rId1"/></w:drawing></w:r></w:p></w:body></w:document>',
+            )
+        res_docx = docx_to_markdown(buf.getvalue())
+        self.assertEqual(len(res_docx.images), 1)
+        self.assertTrue(res_docx.images[0]["data_uri"].startswith("data:image/png;base64,"))
+        mm_docx = res_docx.to_multimodal_content()
+        self.assertEqual([p["type"] for p in mm_docx], ["text", "image_url"])
+
+        hex_png = png.hex().encode("ascii")
+        rtf_doc = b"{\\rtf1\\ansi Hello Doc Image {\\pict\\pngblip " + hex_png + b"}}"
+        res_doc = doc_to_markdown(rtf_doc)
+        self.assertEqual(len(res_doc.images), 1)
+        self.assertTrue(res_doc.images[0]["data_uri"].startswith("data:image/png;base64,"))
+        mm_doc = res_doc.to_multimodal_content()
+        self.assertEqual([p["type"] for p in mm_doc], ["text", "image_url"])
+
 if __name__ == "__main__":
     unittest.main()
