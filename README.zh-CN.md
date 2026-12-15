@@ -21,7 +21,7 @@
 
 在企业级 AI Agent 和知识库（RAG）落地过程中，常见开源文档解析工具往往存在两难：要么引入沉重的二进制依赖和 **GPL/AGPL 等强传染协议** 阻碍闭源商用，要么解析精度差——丢表格、中文乱码、直接忽略文档里至关重要的图表与截图。
 
-`agent_tools` 完全基于 **Python 3.10+ 标准库纯手搓实现**：
+`agent_tools` 完全基于 **Python 3.10+ 标准库实现**：
 
 - **100% 闭源商用无忧** — MIT 协议，**零第三方依赖**，无需安装 `LibreOffice`、`Poppler`、`PyMuPDF`、`antiword` 等任何外部组件。
 - **文字 + 表格 + 图片全要素提取** — 完整还原标题层级、列表、Markdown 表格（含合并单元格），并无损提取内嵌 PNG/JPEG 图片按阅读顺序插回正文。
@@ -35,7 +35,7 @@
 <img src="docs/assets/architecture.jpg" alt="纯 Python 零依赖文档解析引擎架构" width="92%" />
 </div>
 
-三大引擎均直接面向底层文件格式规范手写，仅依赖 Python 标准库（`zlib`、`struct`、`zipfile`、`xml.etree.ElementTree`）：
+三大引擎均直接面向底层文件格式规范实现，仅依赖 Python 标准库（`zlib`、`struct`、`zipfile`、`xml.etree.ElementTree`）：
 
 ```text
 agent_tools/
@@ -57,7 +57,7 @@ agent_tools/
 | **外部依赖** | 0（纯 Python 标准库） | 0（纯 Python 标准库） | 0（纯 Python 标准库） |
 | **文字与排版** | 字号比例识别标题、中英文自适应智能拼接、项目符号/编号列表、多页重复页眉页脚去重 | 样式与 `outlineLvl` 标题、加粗/斜体/删除线/行内代码、多级嵌套列表、超链接、引用、代码块、脚注/尾注 | UTF-16LE 中文与 CP1252 英文、`HYPERLINK` 域解析、基础列表；自动嗅探 RTF / HTML / 误命名 DOCX |
 | **表格还原** | 基于文本坐标列对齐还原 GFM 表格 | 完整 GFM 表格，支持横向 `gridSpan` 与纵向 `vMerge` 合并单元格 | 按 Word 二进制 `\x07` 单元格与行结束符还原 GFM 表格 |
-| **图片提取** | 原生提取 JPEG/JP2，纯手写 PNG 编码器处理 Flate/RGB/Gray/CMYK/Indexed + `/SMask` 透明通道，并按页面坐标插回阅读顺序 | 完整支持现代 DrawingML（`<w:drawing>`）与传统 VML（`<w:pict>`）内嵌图片落盘 | 从 OLE2 `Data`/`WordDocument` 流及 RTF `\pict` 无损提取 PNG/JPEG，并按 `\x01`/`\x08` 锚点插排 |
+| **图片提取** | 原生提取 JPEG/JP2，纯标准库 PNG 编码器处理 Flate/RGB/Gray/CMYK/Indexed + `/SMask` 透明通道，并按页面坐标插回阅读顺序 | 完整支持现代 DrawingML（`<w:drawing>`）与传统 VML（`<w:pict>`）内嵌图片落盘 | 从 OLE2 `Data`/`WordDocument` 流及 RTF `\pict` 无损提取 PNG/JPEG，并按 `\x01`/`\x08` 锚点插排 |
 | **VLM 多模态图注** | 支持 `image_captioner(bytes, mime) -> str` | 支持 `image_captioner(bytes, mime) -> str` | 支持 `image_captioner(bytes, mime) -> str` |
 | **Agent 容错机制** | 自动检测纯图扫描页并在 `warnings` 返回页码，便于路由 OCR/VLM | 缺失关系或媒体文件优雅降级 | 加密文档检测与伪 `.doc` 容器自动切换 |
 
