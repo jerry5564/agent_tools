@@ -9,11 +9,21 @@ import zlib
 
 from agent_tools import (
     convert_to_markdown,
+    csv_to_markdown,
     doc_to_markdown,
     docx_to_markdown,
+    eml_to_markdown,
+    epub_to_markdown,
+    get_icon_data_uri,
+    get_icon_metadata,
+    get_icon_path,
+    get_icon_svg,
     get_tool_schemas,
+    list_supported_icons,
+    html_to_markdown,
     pdf_to_markdown,
     pptx_to_markdown,
+    xls_to_markdown,
     xlsx_to_markdown,
 )
 
@@ -254,8 +264,100 @@ class TestAgentTools(unittest.TestCase):
         names = [s["function"]["name"] for s in get_tool_schemas()]
         self.assertEqual(
             names,
-            ["pdf_to_markdown", "docx_to_markdown", "doc_to_markdown", "xlsx_to_markdown", "pptx_to_markdown"],
+            [
+                "pdf_to_markdown",
+                "docx_to_markdown",
+                "doc_to_markdown",
+                "xlsx_to_markdown",
+                "xls_to_markdown",
+                "pptx_to_markdown",
+                "html_to_markdown",
+                "eml_to_markdown",
+                "epub_to_markdown",
+                "csv_to_markdown",
+            ],
         )
+
+    def test_html_to_markdown(self) -> None:
+        raw = (
+            "<!doctype html><html><head><title>Doc</title><style>body{color:red}</style></head>"
+            "<body><h1>Hello</h1><blockquote><p>Quoted line</p></blockquote>"
+            "<table><tr><th>K</th><th>V</th></tr><tr><td>A</td><td>1</td></tr></table></body></html>"
+        ).encode("utf-8")
+        res = html_to_markdown(raw)
+        self.assertEqual(res.source_format, "html")
+        self.assertIn("# Hello", res.markdown)
+        self.assertIn("> Quoted line", res.markdown)
+        self.assertIn("| K | V |", res.markdown)
+        self.assertNotIn("color:red", res.markdown)
+        self.assertEqual(convert_to_markdown(raw).source_format, "html")
+
+    def test_eml_to_markdown(self) -> None:
+        raw = (
+            b"From: Alice <alice@example.com>\r\n"
+            b"To: Bob <bob@example.com>\r\n"
+            b"Subject: Quarterly Sync\r\n"
+            b"MIME-Version: 1.0\r\n"
+            b"Content-Type: text/plain; charset=utf-8\r\n\r\n"
+            b"Agenda item 1: ship v0.3.0.\r\n"
+        )
+        res = eml_to_markdown(raw)
+        self.assertEqual(res.source_format, "eml")
+        self.assertIn("# Quarterly Sync", res.markdown)
+        self.assertIn("Alice <alice@example.com>", res.markdown)
+        self.assertIn("Agenda item 1: ship v0.3.0.", res.markdown)
+        self.assertEqual(convert_to_markdown(raw).source_format, "eml")
+
+    def test_epub_to_markdown(self) -> None:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("mimetype", "application/epub+zip")
+            zf.writestr(
+                "META-INF/container.xml",
+                '<?xml version="1.0"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+                '<rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
+            )
+            zf.writestr(
+                "OEBPS/content.opf",
+                '<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/">'
+                '<metadata><dc:title>Mini Book</dc:title><dc:creator>Ada</dc:creator></metadata>'
+                '<manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest>'
+                '<spine><itemref idref="c1"/></spine></package>',
+            )
+            zf.writestr("OEBPS/ch1.xhtml", "<html><body><h2>Chapter One</h2><p>Pure Python EPUB.</p></body></html>")
+        raw = buf.getvalue()
+        res = epub_to_markdown(raw)
+        self.assertEqual(res.source_format, "epub")
+        self.assertIn("# Mini Book", res.markdown)
+        self.assertIn("## Chapter One", res.markdown)
+        self.assertIn("Pure Python EPUB.", res.markdown)
+        self.assertEqual(convert_to_markdown(raw).source_format, "epub")
+
+    def test_csv_and_xls_fallback(self) -> None:
+        csv_raw = "Name,Score\nAlice,98\nBob,95\n".encode("utf-8")
+        res = csv_to_markdown(csv_raw)
+        self.assertEqual(res.source_format, "csv")
+        self.assertIn("| Name | Score |", res.markdown)
+        self.assertIn("| Alice | 98 |", res.markdown)
+
+        # xls_to_markdown gracefully handles renamed .xlsx files
+        res_xls = xls_to_markdown(_build_minimal_xlsx())
+        self.assertIn("## Sheet: 季度营收", res_xls.markdown)
+
+
+    def test_file_icon_kit(self) -> None:
+        icons = list_supported_icons()
+        self.assertEqual(len(icons), 14)
+        self.assertEqual(get_icon_path("quarterly_report.PDF").name, "pdf.svg")
+        self.assertEqual(get_icon_path("docx").name, "docx.svg")
+        self.assertEqual(get_icon_path("archive.unknownext").name, "unknown.svg")
+        svg = get_icon_svg("slides.pptx")
+        self.assertIn("<svg", svg)
+        self.assertIn("PPTX", svg)
+        uri = get_icon_data_uri("sheet.xlsx")
+        self.assertTrue(uri.startswith("data:image/svg+xml;base64,"))
+        meta = get_icon_metadata("mail.eml")
+        self.assertEqual(meta["color"], "#0284C7")
 
 
 if __name__ == "__main__":

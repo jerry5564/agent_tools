@@ -1,0 +1,224 @@
+{
+  "version": "0.3.0",
+  "license": "MIT",
+  "viewBox": "0 0 48 48",
+  "icons": [
+    {
+      "id": "pdf",
+      "file": "pdf.svg",
+      "label": "PDF",
+      "name": "PDF Document",
+      "extensions": [
+        ".pdf"
+      ],
+      "mime_types": [
+        "application/pdf"
+      ],
+      "color": "#DC2626",
+      "background": "#FEF2F2"
+    },
+    {
+      "id": "docx",
+      "file": "docx.svg",
+      "label": "DOCX",
+      "name": "Word Document (OOXML)",
+      "extensions": [
+        ".docx"
+      ],
+      "mime_types": [
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+      ],
+      "color": "#2563EB",
+      "background": "#EFF6FF"
+    },
+    {
+      "id": "doc",
+      "file": "doc.svg",
+      "label": "DOC",
+      "name": "Legacy Word Document",
+      "extensions": [
+        ".doc"
+      ],
+      "mime_types": [
+        "application/msword"
+      ],
+      "color": "#1D4ED8",
+      "background": "#DBEAFE"
+    },
+    {
+      "id": "rtf",
+      "file": "rtf.svg",
+      "label": "RTF",
+      "name": "Rich Text Format",
+      "extensions": [
+        ".rtf"
+      ],
+      "mime_types": [
+        "application/rtf",
+        "text/rtf"
+      ],
+      "color": "#4F46E5",
+      "background": "#EEF2FF"
+    },
+    {
+      "id": "xlsx",
+      "file": "xlsx.svg",
+      "label": "XLSX",
+      "name": "Excel Workbook (OOXML)",
+      "extensions": [
+        ".xlsx"
+      ],
+      "mime_types": [
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+      ],
+      "color": "#16A34A",
+      "background": "#F0FDF4"
+    },
+    {
+      "id": "xls",
+      "file": "xls.svg",
+      "label": "XLS",
+      "name": "Legacy Excel Workbook",
+      "extensions": [
+        ".xls"
+      ],
+      "mime_types": [
+        "application/vnd.ms-excel"
+      ],
+      "color": "#15803D",
+      "background": "#DCFCE7"
+    },
+    {
+      "id": "pptx",
+      "file": "pptx.svg",
+      "label": "PPTX",
+      "name": "PowerPoint Presentation",
+      "extensions": [
+        ".pptx"
+      ],
+      "mime_types": [
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+      ],
+      "color": "#EA580C",
+      "background": "#FFF7ED"
+    },
+    {
+      "id": "html",
+      "file": "html.svg",
+      "label": "HTML",
+      "name": "HTML Web Document",
+      "extensions": [
+        ".html",
+        ".htm",
+        ".xhtml"
+      ],
+      "mime_types": [
+        "text/html",
+        "application/xhtml+xml"
+      ],
+      "color": "#D97706",
+      "background": "#FFFBEB"
+    },
+    {
+      "id": "eml",
+      "file": "eml.svg",
+      "label": "EML",
+      "name": "Email Message (RFC 5322)",
+      "extensions": [
+        ".eml"
+      ],
+      "mime_types": [
+        "message/rfc822"
+      ],
+      "color": "#0284C7",
+      "background": "#F0F9FF"
+    },
+    {
+      "id": "epub",
+      "file": "epub.svg",
+      "label": "EPUB",
+      "name": "EPUB E-Book",
+      "extensions": [
+        ".epub"
+      ],
+      "mime_types": [
+        "application/epub+zip"
+      ],
+      "color": "#7C3AED",
+      "background": "#F5F3FF"
+    },
+    {
+      "id": "csv",
+      "file": "csv.svg",
+      "label": "CSV",
+      "name": "Comma-Separated Values",
+      "extensions": [
+        ".csv"
+      ],
+      "mime_types": [
+        "text/csv"
+      ],
+      "color": "#0D9488",
+      "background": "#F0FDFA"
+    },
+    {
+      "id": "tsv",
+      "file": "tsv.svg",
+      "label": "TSV",
+      "name": "Tab-Separated Values",
+      "extensions": [
+        ".tsv"
+      ],
+      "mime_types": [
+        "text/tab-separated-values"
+      ],
+      "color": "#0891B2",
+      "background": "#ECFEFF"
+    },
+    {
+      "id": "markdown",
+      "file": "markdown.svg",
+      "label": "MD",
+      "name": "Markdown Document",
+      "extensions": [
+        ".md",
+        ".markdown"
+      ],
+      "mime_types": [
+        "text/markdown"
+      ],
+      "color": "#334155",
+      "background": "#F1F5F9"
+    },
+    {
+      "id": "unknown",
+      "file": "unknown.svg",
+      "label": "FILE",
+      "name": "Generic Document",
+      "extensions": [],
+      "mime_types": [
+        "application/octet-stream"
+      ],
+      "color": "#64748B",
+      "background": "#F8FAFC"
+    }
+  ],
+  "extension_map": {
+    ".pdf": "pdf.svg",
+    ".docx": "docx.svg",
+    ".doc": "doc.svg",
+    ".rtf": "rtf.svg",
+    ".xlsx": "xlsx.svg",
+    ".xls": "xls.svg",
+    ".pptx": "pptx.svg",
+    ".html": "html.svg",
+    ".htm": "html.svg",
+    ".xhtml": "html.svg",
+    ".eml": "eml.svg",
+    ".epub": "epub.svg",
+    ".csv": "csv.svg",
+    ".tsv": "tsv.svg",
+    ".md": "markdown.svg",
+    ".markdown": "markdown.svg"
+  }
+}

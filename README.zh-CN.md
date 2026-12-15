@@ -4,12 +4,12 @@
 
 # `agent_tools`
 
-**专为闭源商用 AI Agent 与企业级 RAG 打造的零依赖、纯 Python 文档转 Markdown 引擎（`PDF` / `DOCX` / `DOC` / `XLSX` / `PPTX`）**
+**专为闭源商用 AI Agent 与企业级 RAG 打造的零依赖、纯 Python 文档转 Markdown 引擎（`PDF` / `DOCX` / `DOC` / `XLSX` / `XLS` / `PPTX` / `HTML` / `EML` / `EPUB` / `CSV`）**
 
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![零外部依赖](https://img.shields.io/badge/Dependencies-0%20外部依赖-10B981?style=for-the-badge)](pyproject.toml)
 [![MIT 商用友好](https://img.shields.io/badge/License-MIT%20闭源商用友好-6366F1?style=for-the-badge)](LICENSE)
-[![支持格式](https://img.shields.io/badge/Formats-PDF%20%7C%20DOCX%20%7C%20DOC%20%7C%20XLSX%20%7C%20PPTX-F59E0B?style=for-the-badge)](#功能对比矩阵)
+[![支持格式](https://img.shields.io/badge/Formats-10%20种格式%20(PDF%20%7C%20Office%20%7C%20HTML%20%7C%20EML%20%7C%20EPUB%20%7C%20CSV)-F59E0B?style=for-the-badge)](#功能对比矩阵)
 
 [English](README.md) · **简体中文** · [Español](README.es.md) · [Français](README.fr.md) · [Русский](README.ru.md) · [العربية](README.ar.md)
 
@@ -35,7 +35,7 @@
 <img src="docs/assets/architecture.jpg" alt="纯 Python 零依赖文档解析引擎架构" width="92%" />
 </div>
 
-三大引擎均直接面向底层文件格式规范实现，仅依赖 Python 标准库（`zlib`、`struct`、`zipfile`、`xml.etree.ElementTree`）：
+所有解析引擎均直接面向底层文件格式规范实现，仅依赖 Python 标准库（`zlib`、`struct`、`zipfile`、`xml.etree.ElementTree`）：
 
 ```text
 agent_tools/
@@ -43,7 +43,12 @@ agent_tools/
 ├── docx2md/  # OOXML ZIP + XML 解析引擎（样式继承、大纲层级、多级编号、合并单元格表格、脚注、DrawingML 与 VML 图片）
 ├── doc2md/   # OLE2 复合文档（MS-CFB FAT/DIFAT/MiniFAT）+ MS-DOC 片段表（PlcPcd）+ 二进制/RTF 图片提取
 ├── xlsx2md/  # OOXML 多 Sheet 表格引擎（共享字符串、ISO 日期、百分比、合并单元格对齐、工作表图片提取）
+├── xls2md/   # 传统 Excel 97-2003 BIFF8/OLE2 引擎（SST 续块、RK/MULRK、公式缓存、日期、加密检测与图片提取）
 ├── pptx2md/  # OOXML 幻灯片引擎（逐页标题、多级列表、表格、原生图表直转数据表、演讲者备注、图片提取）
+├── html2md/  # 语义化 HTML/XHTML 解析器（剥离脚本样式、表格合并展开、代码块、data-URI 图片提取）
+├── eml2md/   # RFC 5322 / MIME 邮件引擎（邮件头、HTML/纯文本正文、cid: 内嵌图、文本附件内联）
+├── epub2md/  # EPUB2/EPUB3 电子书引擎（OPF 章节阅读顺序、Dublin Core 元数据、插图提取）
+├── csv2md/   # 结构化表格引擎（自动嗅探 UTF-8/GB18030 编码与分隔符直出 GFM 表格）
 ├── images.py # 纯 Python PNG 编码器、二进制 PNG/JPEG 雕刻提取器、SHA-256 去重与多模态 VLM 图注收集器
 └── agent_interface.py  # 开箱即用的 Agent Tool Schema 与统一调度器
 ```
@@ -66,6 +71,11 @@ agent_tools/
 | **结构与文字** | 多 Sheet 自动分节、合并横幅标题识别、ISO 日期与百分比格式化、公式缓存值读取 | 按真实顺序逐页还原标题、多级项目符号、加粗/斜体、超链接与**演讲者备注（Speaker Notes）** |
 | **表格与图表** | 自动裁剪空行列并对齐合并单元格生成 GFM 表格 | 还原原生表格 + **直接解析 `<c:chart>` 图表 XML 为 Markdown 数据表**（免 OCR 读懂柱状/折线/饼图数值） |
 | **图片与 VLM** | 提取工作表内嵌图片 + `image_captioner` 回调 | 按版面坐标提取幻灯片图片 + `image_captioner` 回调 |
+
+| 能力维度 | `xls2md`（旧版 `.xls`） | `html2md`（`.html`/`.htm`） | `eml2md`（邮件 `.eml`） | `epub2md`（电子书 `.epub`） | `csv2md`（`.csv`/`.tsv`） |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **核心解析** | BIFF8/OLE2 共享字符串跨块续读、RK/MULRK、日期与百分比、公式缓存、加密文件保护 | 标准库 `html.parser` 剔除脚本样式，还原标题、列表、引用、代码块与合并表格 | 完整邮件头（发件人/收件人/抄送/时间/主题）、HTML 与纯文本正文、文本附件直接内联 | 解析 `container.xml` 与 OPF `<spine>` 章节顺序及书目元数据 | 自动识别 UTF-8/GB18030 编码与 `,`/`	`/`;` 分隔符生成 GFM 表格 |
+| **图片与 VLM** | 二进制 PNG/JPEG 雕刻提取 + `image_captioner` | 提取 `data:image/...` 内联图 + `image_captioner` | 解析 `cid:` 正文内嵌图与图片附件 + `image_captioner` | 提取电子书 ZIP 相对路径插图 + `image_captioner` | — |
 
 ---
 
@@ -165,3 +175,28 @@ agent-tools convert legacy.doc --extract-images ./imgs --json
 ## 开源协议
 
 本项目基于 [MIT License](LICENSE) 开源，可自由用于企业级商业产品与闭源项目。
+
+---
+
+## 开发者文件图标库（`icons/`）
+
+为方便前端与全栈开发者直接对接上传队列、知识库列表和对话附件卡片，项目内置了一套统一风格的 **MIT 协议 48×48 矢量 SVG 文件图标**（共 14 枚，覆盖全部已支持格式 + Markdown + 通用兜底图标），并附带 `icons/manifest.json` 扩展名/MIME/配色映射表与 Python API：
+
+<p>
+  <img src="icons/pdf.svg" width="38" alt="PDF"/>
+  <img src="icons/docx.svg" width="38" alt="DOCX"/>
+  <img src="icons/doc.svg" width="38" alt="DOC"/>
+  <img src="icons/rtf.svg" width="38" alt="RTF"/>
+  <img src="icons/xlsx.svg" width="38" alt="XLSX"/>
+  <img src="icons/xls.svg" width="38" alt="XLS"/>
+  <img src="icons/pptx.svg" width="38" alt="PPTX"/>
+  <img src="icons/html.svg" width="38" alt="HTML"/>
+  <img src="icons/eml.svg" width="38" alt="EML"/>
+  <img src="icons/epub.svg" width="38" alt="EPUB"/>
+  <img src="icons/csv.svg" width="38" alt="CSV"/>
+  <img src="icons/tsv.svg" width="38" alt="TSV"/>
+  <img src="icons/markdown.svg" width="38" alt="MD"/>
+  <img src="icons/unknown.svg" width="38" alt="FILE"/>
+</p>
+
+完整图库、React/Vue 接入示例与 Python 接口（`get_icon_svg`、`get_icon_data_uri`、`get_icon_metadata`）详见 [`icons/README.md`](icons/README.md)。

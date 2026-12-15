@@ -6,10 +6,15 @@ import json
 from typing import Any
 
 from .common import ConvertOptions, ImageCaptioner
+from .csv2md import csv_to_markdown
 from .doc2md import doc_to_markdown
 from .docx2md import docx_to_markdown
+from .eml2md import eml_to_markdown
+from .epub2md import epub_to_markdown
+from .html2md import html_to_markdown
 from .pdf2md import pdf_to_markdown
 from .pptx2md import pptx_to_markdown
+from .xls2md import xls_to_markdown
 from .xlsx2md import xlsx_to_markdown
 
 
@@ -27,7 +32,7 @@ def get_tool_schemas() -> list[dict[str, Any]]:
         },
         "extract_images": {
             "type": "boolean",
-            "description": "Whether to extract embedded images (PNG/JPEG) to image_output_dir.",
+            "description": "Whether to extract embedded images (PNG/JPEG/SVG) to image_output_dir.",
             "default": False,
         },
         "image_output_dir": {
@@ -75,7 +80,8 @@ def get_tool_schemas() -> list[dict[str, Any]]:
                 "name": "docx_to_markdown",
                 "description": (
                     "Convert a Microsoft Word (.docx) file to structured Markdown preserving headings, "
-                    "lists, tables (including merged cells), hyperlinks, footnotes, inline styles, and embedded images."
+                    "lists, tables (including merged cells), OMML math equations as LaTeX, review comments, "
+                    "hyperlinks, footnotes, inline styles, and embedded images."
                 ),
                 "parameters": {
                     "type": "object",
@@ -123,6 +129,27 @@ def get_tool_schemas() -> list[dict[str, Any]]:
         {
             "type": "function",
             "function": {
+                "name": "xls_to_markdown",
+                "description": (
+                    "Convert a legacy Excel 97-2003 (.xls) binary BIFF8/OLE2 workbook to multi-sheet Markdown tables "
+                    "with shared strings, dates, percentages, cached formula values, merged cells, and embedded images."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        **common_props,
+                        "max_pages": {
+                            "type": "integer",
+                            "description": "Optional limit on maximum number of sheets to parse.",
+                        },
+                    },
+                    "required": ["file_path"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "pptx_to_markdown",
                 "description": (
                     "Convert a PowerPoint (.pptx) presentation to slide-by-slide Markdown including titles, "
@@ -142,6 +169,77 @@ def get_tool_schemas() -> list[dict[str, Any]]:
                             "description": "Optional limit on maximum number of slides to parse.",
                         },
                     },
+                    "required": ["file_path"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "html_to_markdown",
+                "description": (
+                    "Convert an HTML/XHTML web page or document to clean semantic Markdown, stripping scripts/styles, "
+                    "preserving tables, lists, code blocks, links, and extracting inline data-URI images."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": common_props,
+                    "required": ["file_path"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "eml_to_markdown",
+                "description": (
+                    "Convert an RFC 5322 / MIME email (.eml) file to structured Markdown including headers "
+                    "(From, To, Cc, Date, Subject), HTML/plain body, inline cid: images, and attachment listings."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": common_props,
+                    "required": ["file_path"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "epub_to_markdown",
+                "description": (
+                    "Convert an EPUB2/EPUB3 e-book (.epub) to structured Markdown following the OPF spine reading order, "
+                    "including Dublin Core metadata, formatted chapters, and embedded image extraction."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        **common_props,
+                        "include_page_breaks": {
+                            "type": "boolean",
+                            "description": "Insert '---' separators between chapters.",
+                            "default": False,
+                        },
+                        "max_pages": {
+                            "type": "integer",
+                            "description": "Optional limit on maximum number of chapters to parse.",
+                        },
+                    },
+                    "required": ["file_path"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "csv_to_markdown",
+                "description": (
+                    "Convert a CSV or TSV file to a GitHub-Flavored Markdown table with automatic encoding "
+                    "(UTF-8, GB18030, Latin-1) and delimiter detection."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": common_props,
                     "required": ["file_path"],
                 },
             },
@@ -175,14 +273,19 @@ def dispatch_tool_call(
         preserve_tables=bool(args.get("preserve_tables", True)),
     )
 
-    if tool_name == "pdf_to_markdown":
-        return pdf_to_markdown(file_path, options=options).to_dict()
-    if tool_name == "docx_to_markdown":
-        return docx_to_markdown(file_path, options=options).to_dict()
-    if tool_name == "doc_to_markdown":
-        return doc_to_markdown(file_path, options=options).to_dict()
-    if tool_name == "xlsx_to_markdown":
-        return xlsx_to_markdown(file_path, options=options).to_dict()
-    if tool_name == "pptx_to_markdown":
-        return pptx_to_markdown(file_path, options=options).to_dict()
-    raise ValueError(f"Unknown tool name: {tool_name!r}")
+    dispatch_map = {
+        "pdf_to_markdown": pdf_to_markdown,
+        "docx_to_markdown": docx_to_markdown,
+        "doc_to_markdown": doc_to_markdown,
+        "xlsx_to_markdown": xlsx_to_markdown,
+        "xls_to_markdown": xls_to_markdown,
+        "pptx_to_markdown": pptx_to_markdown,
+        "html_to_markdown": html_to_markdown,
+        "eml_to_markdown": eml_to_markdown,
+        "epub_to_markdown": epub_to_markdown,
+        "csv_to_markdown": csv_to_markdown,
+    }
+    fn = dispatch_map.get(tool_name)
+    if fn is None:
+        raise ValueError(f"Unknown tool name: {tool_name!r}")
+    return fn(file_path, options=options).to_dict()

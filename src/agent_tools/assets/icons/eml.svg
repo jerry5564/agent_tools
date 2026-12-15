@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" role="img" aria-label="Email Message (RFC 5322)">
+  <!-- Document base with folded dog-ear corner -->
+  <path d="M11 4h18.5L39 13.5V40a4 4 0 0 1-4 4H11a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4z" fill="#F0F9FF" stroke="#0284C7" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M29.5 4v6.5a3 3 0 0 0 3 3H39z" fill="#7DD3FC" stroke="#0284C7" stroke-width="1.6" stroke-linejoin="round"/>
+  <!-- Format micro-glyph -->
+  <rect x="16" y="14" width="16" height="10.5" rx="1.6" fill="none" stroke="#0284C7" stroke-width="1.8" opacity="0.85"/>
+  <path d="M16.8 15l7.2 5 7.2-5" fill="none" stroke="#0284C7" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" opacity="0.85"/>
+  <!-- Bottom format badge -->
+  <rect x="6" y="28.5" width="36" height="12.5" rx="3.5" fill="#0284C7"/>
+  <text x="24" y="37.7" text-anchor="middle" fill="#FFFFFF" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.8" font-weight="700" letter-spacing="0.4">EML</text>
+</svg>

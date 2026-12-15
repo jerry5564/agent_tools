@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" role="img" aria-label="PowerPoint Presentation">
+  <!-- Document base with folded dog-ear corner -->
+  <path d="M11 4h18.5L39 13.5V40a4 4 0 0 1-4 4H11a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4z" fill="#FFF7ED" stroke="#EA580C" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M29.5 4v6.5a3 3 0 0 0 3 3H39z" fill="#FDBA74" stroke="#EA580C" stroke-width="1.6" stroke-linejoin="round"/>
+  <!-- Format micro-glyph -->
+  <rect x="16" y="13.5" width="16" height="11" rx="1.5" fill="none" stroke="#EA580C" stroke-width="1.8" opacity="0.85"/>
+  <rect x="18.5" y="19.5" width="2.4" height="3" rx="0.5" fill="#EA580C" opacity="0.85"/>
+  <rect x="22.8" y="17.2" width="2.4" height="5.3" rx="0.5" fill="#EA580C" opacity="0.85"/>
+  <rect x="27.1" y="15.5" width="2.4" height="7" rx="0.5" fill="#EA580C" opacity="0.85"/>
+  <!-- Bottom format badge -->
+  <rect x="6" y="28.5" width="36" height="12.5" rx="3.5" fill="#EA580C"/>
+  <text x="24" y="37.7" text-anchor="middle" fill="#FFFFFF" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.8" font-weight="700" letter-spacing="0.4">PPTX</text>
+</svg>

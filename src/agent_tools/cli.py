@@ -10,21 +10,26 @@ from pathlib import Path
 from . import convert_to_markdown
 from .common import ConvertOptions
 
+_SUPPORTED_FORMATS = ["pdf", "docx", "doc", "rtf", "xlsx", "xls", "pptx", "html", "eml", "epub", "csv", "tsv"]
+
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="agent-tools",
-        description="Zero-dependency pure-Python document-to-Markdown converter (PDF, DOCX, DOC, XLSX, PPTX).",
+        description=(
+            "Zero-dependency pure-Python document-to-Markdown converter "
+            "(PDF, DOCX, DOC, XLSX, XLS, PPTX, HTML, EML, EPUB, CSV/TSV)."
+        ),
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    conv = sub.add_parser("convert", help="Convert a PDF, DOCX, DOC, XLSX, or PPTX file to Markdown.")
-    conv.add_argument("input", help="Path to input file (.pdf, .docx, .doc, .xlsx, .pptx)")
+    conv = sub.add_parser("convert", help="Convert a document file to Markdown.")
+    conv.add_argument("input", help="Path to input file (.pdf, .docx, .doc, .xlsx, .xls, .pptx, .html, .eml, .epub, .csv, .tsv)")
     conv.add_argument("-o", "--output", help="Optional output .md file path (defaults to stdout)")
-    conv.add_argument("--format", choices=["pdf", "docx", "doc", "xlsx", "pptx"], help="Force input format")
+    conv.add_argument("--format", choices=_SUPPORTED_FORMATS, help="Force input format")
     conv.add_argument("--json", action="store_true", help="Output full ConvertResult as JSON")
-    conv.add_argument("--page-breaks", action="store_true", help="Insert '---' page/slide breaks")
-    conv.add_argument("--max-pages", type=int, default=None, help="Limit max pages/sheets/slides to parse")
+    conv.add_argument("--page-breaks", action="store_true", help="Insert '---' page/slide/chapter breaks")
+    conv.add_argument("--max-pages", type=int, default=None, help="Limit max pages/sheets/slides/chapters to parse")
     conv.add_argument("--extract-images", metavar="DIR", help="Extract embedded images into DIR")
 
     args = parser.parse_args(argv)
