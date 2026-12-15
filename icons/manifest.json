@@ -1,5 +1,5 @@
 {
-  "version": "0.3.0",
+  "version": "0.3.8",
   "license": "MIT",
   "viewBox": "0 0 48 48",
   "icons": [
@@ -176,13 +176,32 @@
       "background": "#ECFEFF"
     },
     {
+      "id": "txt",
+      "file": "txt.svg",
+      "label": "TXT",
+      "name": "Plain Text Document",
+      "extensions": [
+        ".txt",
+        ".text",
+        ".log"
+      ],
+      "mime_types": [
+        "text/plain"
+      ],
+      "color": "#52525B",
+      "background": "#F4F4F5"
+    },
+    {
       "id": "markdown",
       "file": "markdown.svg",
       "label": "MD",
       "name": "Markdown Document",
       "extensions": [
         ".md",
-        ".markdown"
+        ".markdown",
+        ".mdx",
+        ".mdown",
+        ".mkd"
       ],
       "mime_types": [
         "text/markdown"
@@ -218,7 +237,13 @@
     ".epub": "epub.svg",
     ".csv": "csv.svg",
     ".tsv": "tsv.svg",
+    ".txt": "txt.svg",
+    ".text": "txt.svg",
+    ".log": "txt.svg",
     ".md": "markdown.svg",
-    ".markdown": "markdown.svg"
+    ".markdown": "markdown.svg",
+    ".mdx": "markdown.svg",
+    ".mdown": "markdown.svg",
+    ".mkd": "markdown.svg"
   }
 }

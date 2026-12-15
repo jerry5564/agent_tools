@@ -385,17 +385,24 @@ class TestAgentTools(unittest.TestCase):
 
     def test_file_icon_kit(self) -> None:
         icons = list_supported_icons()
-        self.assertEqual(len(icons), 14)
+        self.assertEqual(len(icons), 15)
         self.assertEqual(get_icon_path("quarterly_report.PDF").name, "pdf.svg")
         self.assertEqual(get_icon_path("docx").name, "docx.svg")
+        self.assertEqual(get_icon_path("notes.txt").name, "txt.svg")
+        self.assertEqual(get_icon_path("server.log").name, "txt.svg")
+        self.assertEqual(get_icon_path("README.md").name, "markdown.svg")
+        self.assertEqual(get_icon_path("guide.mdx").name, "markdown.svg")
         self.assertEqual(get_icon_path("archive.unknownext").name, "unknown.svg")
         svg = get_icon_svg("slides.pptx")
         self.assertIn("<svg", svg)
         self.assertIn("PPTX", svg)
+        self.assertIn("TXT", get_icon_svg("readme.txt"))
+        self.assertIn("MD", get_icon_svg("doc.md"))
         uri = get_icon_data_uri("sheet.xlsx")
         self.assertTrue(uri.startswith("data:image/svg+xml;base64,"))
         meta = get_icon_metadata("mail.eml")
         self.assertEqual(meta["color"], "#0284C7")
+        self.assertEqual(get_icon_metadata("notes.txt")["color"], "#52525B")
 
 
 

@@ -20,7 +20,8 @@ Every icon is hand-crafted as clean, lightweight SVG (~1 KB each) with consisten
 | <img src="epub.svg" width="36" height="36" alt="EPUB"/> | **EPUB E-Book** | `.epub` | `epub.svg` | `#7C3AED` | `#F5F3FF` |
 | <img src="csv.svg" width="36" height="36" alt="CSV"/> | **CSV Data** | `.csv` | `csv.svg` | `#0D9488` | `#F0FDFA` |
 | <img src="tsv.svg" width="36" height="36" alt="TSV"/> | **TSV Data** | `.tsv` | `tsv.svg` | `#0891B2` | `#ECFEFF` |
-| <img src="markdown.svg" width="36" height="36" alt="MD"/> | **Markdown Output** | `.md`, `.markdown` | `markdown.svg` | `#334155` | `#F1F5F9` |
+| <img src="txt.svg" width="36" height="36" alt="TXT"/> | **Plain Text** | `.txt`, `.text`, `.log` | `txt.svg` | `#52525B` | `#F4F4F5` |
+| <img src="markdown.svg" width="36" height="36" alt="MD"/> | **Markdown Output** | `.md`, `.markdown`, `.mdx`, `.mdown`, `.mkd` | `markdown.svg` *(alias: `md.svg`)* | `#334155` | `#F1F5F9` |
 | <img src="unknown.svg" width="36" height="36" alt="FILE"/> | **Generic Fallback** | *(any other)* | `unknown.svg` | `#64748B` | `#F8FAFC` |
 
 ## Quick Usage
