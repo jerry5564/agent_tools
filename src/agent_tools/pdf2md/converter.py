@@ -45,6 +45,7 @@ def pdf_to_markdown(
     pages_images: list[list[ImageAnchor]] = []
     pages_img_counts: list[int] = []
     watermark_counter = [0]
+    unmapped_cids: set[str] = set()
 
     for idx, page in enumerate(pages, start=1):
         spans, imgs, img_count = extract_page_elements(
@@ -54,6 +55,7 @@ def pdf_to_markdown(
             image_collector=collector,
             strip_watermarks=opts.strip_watermarks,
             watermark_counter=watermark_counter,
+            unmapped_cid_orderings=unmapped_cids,
         )
         pages_spans.append(spans)
         pages_images.append(imgs)
@@ -74,6 +76,11 @@ def pdf_to_markdown(
     if scanned_pages:
         warnings.append(
             f"Pages {scanned_pages} contain images but no selectable text; OCR or VLM fallback is recommended."
+        )
+    if unmapped_cids:
+        ords = ", ".join(sorted(unmapped_cids))
+        warnings.append(
+            f"PDF uses CID-keyed CJK font(s) ({ords}) without a ToUnicode CMap; OCR or VLM fallback is recommended."
         )
 
     md = render_pages_to_markdown(

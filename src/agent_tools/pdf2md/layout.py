@@ -253,6 +253,7 @@ def extract_page_elements(
     image_collector: ImageCollector | None = None,
     strip_watermarks: bool = True,
     watermark_counter: list[int] | None = None,
+    unmapped_cid_orderings: set[str] | None = None,
 ) -> tuple[list[TextSpan], list[ImageAnchor], int]:
     """Extract positioned TextSpans, ImageAnchors, and raw image count from a single PDF page."""
     resources = page_dict.get("_inherited_resources") or {}
@@ -280,6 +281,10 @@ def extract_page_elements(
         if depth > 6 or not data:
             return
         fonts = _build_font_map(doc, res)
+        if unmapped_cid_orderings is not None:
+            for fdec in fonts.values():
+                if fdec.unmapped_cid_ordering:
+                    unmapped_cid_orderings.add(fdec.unmapped_cid_ordering)
         xobjects = doc.resolve(res.get("XObject"))
         if not isinstance(xobjects, dict):
             xobjects = {}
@@ -608,6 +613,17 @@ def _group_span_subset(spans: list[TextSpan], col_id: int = 0) -> list[VisualLin
     visual_lines: list[VisualLine] = []
     for row in rows:
         row.sort(key=lambda s: s.x)
+        deduped_row: list[TextSpan] = []
+        for sp in row:
+            if deduped_row:
+                last = deduped_row[-1]
+                tol_fb = max(1.5, sp.font_size * 0.15)
+                if sp.text == last.text and abs(sp.x - last.x) <= tol_fb and abs(sp.y - last.y) <= tol_fb:
+                    last.is_bold = True
+                    continue
+            deduped_row.append(sp)
+        row = deduped_row
+
         merged_text = ""
         prev: TextSpan | None = None
         for sp in row:
@@ -818,6 +834,13 @@ def _detect_table_block(lines: list[VisualLine], start_idx: int) -> tuple[str | 
         total_cells = len(grid) * len(anchors)
         non_empty = sum(1 for row in grid for c in row if c.strip())
         if total_cells > 0 and (non_empty / total_cells) < 0.35:
+            return None, start_idx
+
+    # Reject bulleted lists falsely detected as 2-column tables (col 0 purely bullet markers)
+    if len(anchors) == 2:
+        col0_vals = [row[0].strip() for row in grid if row[0].strip()]
+        bullet_markers = {"•", "●", "▪", "■", "◦", "‣", "–", "—", "-", "*", "·", "○", "◆", "◇", "▶"}
+        if col0_vals and (sum(1 for v in col0_vals if v in bullet_markers) / len(col0_vals)) >= 0.6:
             return None, start_idx
 
     # Reject false prose-split tables where adjacent cells break a single ASCII word mid-word

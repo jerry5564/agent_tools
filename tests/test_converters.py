@@ -442,5 +442,18 @@ class TestAgentTools(unittest.TestCase):
         self.assertNotIn("OLD_MOVED_CLAUSE", res.markdown)
 
 
+
+    def test_pdf_faux_bold_dedup(self) -> None:
+        # Simulated CJK/EN faux-bold double-strike at dx=0.3pt
+        content = (
+            b"BT /F1 16 Tf 72 740 Td (Annual Report) Tj ET\n"
+            b"BT /F1 16 Tf 72.3 740 Td (Annual Report) Tj ET\n"
+            b"BT /F1 11 Tf 72 700 Td (Normal body paragraph text.) Tj ET\n"
+        )
+        res = pdf_to_markdown(_build_pdf_with_stream(content))
+        self.assertIn("Annual Report", res.markdown)
+        self.assertEqual(res.markdown.count("Annual Report"), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

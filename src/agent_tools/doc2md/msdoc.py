@@ -253,9 +253,15 @@ def _word_text_to_markdown(raw_text: str, image_mds: list[str]) -> str:
         if tok == "\x07":
             cell_txt = buf.strip()
             buf = ""
+            nxt_text = tokens[i + 1].strip() if i + 1 < len(tokens) else ""
+            nxt_sep = tokens[i + 2] if i + 2 < len(tokens) else ""
             if not cell_txt and not current_cell_parts and current_row:
-                table_rows.append(current_row)
-                current_row = []
+                if nxt_sep == "\x07" and not nxt_text:
+                    # Empty table cell followed by another \x07 (row-end or another empty cell)
+                    current_row.append("")
+                else:
+                    table_rows.append(current_row)
+                    current_row = []
             else:
                 if cell_txt:
                     current_cell_parts.append(cell_txt)

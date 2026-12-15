@@ -218,6 +218,7 @@ class FontDecoder:
         widths: list[float] | None = None,
         cid_widths: dict[int, float] | None = None,
         cid_default_width: float = 1000.0,
+        unmapped_cid_ordering: str | None = None,
     ):
         self.name = name
         self.is_bold = is_bold
@@ -230,6 +231,7 @@ class FontDecoder:
         self.widths = widths
         self.cid_widths = cid_widths
         self.cid_default_width = cid_default_width
+        self.unmapped_cid_ordering = unmapped_cid_ordering
 
     @classmethod
     def from_font_dict(cls, doc: PdfDocument, font_dict: dict[str, Any]) -> FontDecoder:
@@ -304,11 +306,21 @@ class FontDecoder:
             if isinstance(fc_val, int) and isinstance(w_arr, list) and w_arr:
                 first_char = fc_val
                 widths = [float(v) if isinstance(v, (int, float)) else 500.0 for v in w_arr]
+        unmapped_cid_ordering: str | None = None
+        if not is_cid:
+            pass
         else:
             desc = doc.resolve(font_dict.get("DescendantFonts"))
             if isinstance(desc, list) and desc:
                 cid_font = doc.resolve(desc[0])
                 if isinstance(cid_font, dict):
+                    if cmap is None and base_encoding in ("cp1252", "mac_roman"):
+                        csi = doc.resolve(cid_font.get("CIDSystemInfo"))
+                        if isinstance(csi, dict):
+                            ord_v = doc.resolve(csi.get("Ordering"))
+                            ord_s = ord_v.decode("latin1", errors="ignore") if isinstance(ord_v, bytes) else str(ord_v or "")
+                            if ord_s in ("CNS1", "GB1", "Japan1", "Korea1"):
+                                unmapped_cid_ordering = f"Adobe-{ord_s}"
                     dw = doc.resolve(cid_font.get("DW"))
                     if isinstance(dw, (int, float)) and dw > 0:
                         cid_default_width = float(dw)
@@ -354,6 +366,7 @@ class FontDecoder:
             widths=widths,
             cid_widths=cid_widths,
             cid_default_width=cid_default_width,
+            unmapped_cid_ordering=unmapped_cid_ordering,
         )
 
     def measure_raw_width(self, raw: bytes, eff_size: float, horiz_scale: float = 1.0) -> float | None:
