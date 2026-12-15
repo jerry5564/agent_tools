@@ -185,10 +185,8 @@ class ToUnicodeCMap:
                                 out.append(dst[offset])
                         else:
                             cp = dst + offset
-                            try:
+                            if 0 <= cp <= 0x10FFFF:
                                 out.append(chr(cp))
-                            except ValueError:
-                                pass
                         i += blen
                         matched = True
                         break

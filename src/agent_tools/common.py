@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 ImageCaptioner = Callable[[bytes, str], str]
+PageRenderer = Callable[[bytes, int], bytes]
 
 
 @dataclass
@@ -23,6 +24,8 @@ class ConvertOptions:
     max_pages: int | None = None
     preserve_tables: bool = True
     normalize_whitespace: bool = True
+    auto_image_fallback: bool = True
+    page_renderer: PageRenderer | None = None
 
 
 @dataclass
@@ -36,6 +39,7 @@ class ConvertResult:
     metadata: dict[str, Any] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
     extracted_images: list[str] = field(default_factory=list)
+    images: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -46,6 +50,7 @@ class ConvertResult:
             "metadata": self.metadata,
             "warnings": self.warnings,
             "extracted_images": self.extracted_images,
+            "images": self.images,
         }
 
 

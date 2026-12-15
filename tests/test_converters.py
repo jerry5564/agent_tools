@@ -481,5 +481,63 @@ class TestAgentTools(unittest.TestCase):
         self.assertIn("| License | MIT zero dependency | GPL viral |", res.markdown)
 
 
+
+    def test_pdf_horizontal_rule_table(self) -> None:
+        # 3-column horizontal-rules-only table (ZERO vertical lines) with wrapped multi-line cells
+        content = (
+            b"50 700 m 450 700 l 50 672 m 450 672 l 50 618 m 450 618 l 50 568 m 450 568 l S\n"
+            b"BT /F1 10 Tf 56 682 Td (File) Tj ET\n"
+            b"BT /F1 10 Tf 180 682 Td (Status) Tj ET\n"
+            b"BT /F1 10 Tf 310 682 Td (Conclusion) Tj ET\n"
+            b"BT /F1 10 Tf 56 650 Td (test.pdf) Tj ET\n"
+            b"BT /F1 10 Tf 180 652 Td (Success) Tj ET\n"
+            b"BT /F1 10 Tf 180 634 Td (no warning) Tj ET\n"
+            b"BT /F1 10 Tf 310 652 Td (Table parsed) Tj ET\n"
+            b"BT /F1 10 Tf 310 634 Td (cleanly in 3 cols) Tj ET\n"
+            b"BT /F1 10 Tf 56 595 Td (cesh.pdf) Tj ET\n"
+            b"BT /F1 10 Tf 180 595 Td (Image page) Tj ET\n"
+            b"BT /F1 10 Tf 310 595 Td (Passed to VLM) Tj ET\n"
+        )
+        res = pdf_to_markdown(_build_pdf_with_stream(content))
+        self.assertIn("| File | Status | Conclusion |", res.markdown)
+        self.assertIn("| test.pdf | Success no warning | Table parsed cleanly in 3 cols |", res.markdown)
+        self.assertIn("| cesh.pdf | Image page | Passed to VLM |", res.markdown)
+
+    def test_pdf_image_only_page_vision_ready(self) -> None:
+        # Scanned/image-only PDF (1 embedded RGB image, zero selectable text)
+        # Should return Vision-ready data_uri in res.images with ZERO OCR warnings
+        img_raw = bytes([200, 120, 60] * 16)  # 4x4 RGB image
+        stream_content = b"q 400 0 0 600 50 100 cm /Im1 Do Q\n"
+        objs = [
+            b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+            b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n",
+            f"4 0 obj\n<< /Length {len(stream_content)} >>\nstream\n".encode("ascii") + stream_content + b"endstream\nendobj\n",
+            (
+                f"5 0 obj\n<< /Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {len(img_raw)} >>\nstream\n".encode("ascii")
+                + img_raw
+                + b"\nendstream\nendobj\n"
+            ),
+        ]
+        pdf = bytearray(b"%PDF-1.4\n")
+        offsets = []
+        for obj in objs:
+            offsets.append(len(pdf))
+            pdf.extend(obj)
+        xref_pos = len(pdf)
+        pdf.extend(f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode("ascii"))
+        for off in offsets:
+            pdf.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+        pdf.extend(
+            f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii")
+        )
+
+        res = pdf_to_markdown(bytes(pdf))
+        self.assertEqual(res.warnings, [])
+        self.assertEqual(res.metadata.get("image_only_pages"), [1])
+        self.assertEqual(len(res.images), 1)
+        self.assertEqual(res.images[0]["page"], 1)
+        self.assertTrue(res.images[0]["data_uri"].startswith("data:image/png;base64,"))
+
 if __name__ == "__main__":
     unittest.main()

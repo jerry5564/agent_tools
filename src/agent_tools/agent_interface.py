@@ -47,9 +47,9 @@ def get_tool_schemas() -> list[dict[str, Any]]:
             "function": {
                 "name": "pdf_to_markdown",
                 "description": (
-                    "Convert a PDF file to structured Markdown (text, tables, and embedded images) "
+                    "Convert a PDF file to structured Markdown (text, tables, and Vision-ready images) "
                     "using a pure-Python zero-dependency parser. Returns markdown, page_count, metadata, "
-                    "extracted_images, and warnings (e.g. if scanned pages need OCR/VLM)."
+                    "extracted_images, and images (base64 data URIs for image-only/scanned pages or extracted visuals)."
                 ),
                 "parameters": {
                     "type": "object",

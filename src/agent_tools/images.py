@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import struct
 import zlib
 from pathlib import Path
+from typing import Any
 
 from .common import ConvertOptions
 
@@ -177,12 +179,14 @@ def carve_images_from_binary(data: bytes) -> list[tuple[bytes, str, str]]:
 
 
 class ImageCollector:
-    """Handles saving extracted images to disk, deduplication, and optional VLM captioning."""
+    """Handles saving extracted images to disk, Vision-ready data URIs, deduplication, and captioning."""
 
     def __init__(self, options: ConvertOptions, prefix: str = "img"):
         self.options = options
         self.prefix = prefix
         self.saved_paths: list[str] = []
+        self.image_assets: list[dict[str, Any]] = []
+        self._page_assets: dict[int, list[dict[str, Any]]] = {}
         self._hash_to_md: dict[str, str] = {}
         self._counter = 0
 
@@ -194,8 +198,10 @@ class ImageCollector:
         mime: str | None = None,
         alt: str = "",
         preferred_name: str | None = None,
+        page: int | None = None,
+        always_capture: bool = False,
     ) -> str:
-        """Register an image, optionally write to disk and/or caption it, and return Markdown."""
+        """Register an image, optionally write to disk / capture data URI / caption it, and return Markdown."""
         if not img_bytes:
             return ""
         det_ext, det_mime = guess_image_ext_and_mime(img_bytes)
@@ -221,15 +227,42 @@ class ImageCollector:
                 pass
 
         link_target = fname
+        saved_path: str | None = None
         if self.options.extract_images and self.options.image_output_dir:
             out_dir = Path(self.options.image_output_dir)
             out_dir.mkdir(parents=True, exist_ok=True)
             out_path = out_dir / fname
             out_path.write_bytes(img_bytes)
-            self.saved_paths.append(str(out_path))
+            saved_path = str(out_path)
+            self.saved_paths.append(saved_path)
             link_target = out_path.name
+
+        if self.options.extract_images or always_capture or page is not None:
+            b64 = base64.b64encode(img_bytes).decode("ascii")
+            asset: dict[str, Any] = {
+                "filename": fname,
+                "mime_type": mime,
+                "data_uri": f"data:{mime};base64,{b64}",
+            }
+            if page is not None:
+                asset["page"] = page
+            if saved_path is not None:
+                asset["path"] = saved_path
+            if self.options.extract_images or always_capture:
+                self.image_assets.append(asset)
+            if page is not None:
+                self._page_assets.setdefault(page, []).append(asset)
 
         label = caption or Path(fname).stem
         md = f"![{label}]({link_target})"
         self._hash_to_md[digest] = md
         return md
+
+    def promote_page_images(self, pages: list[int]) -> None:
+        """Include already-extracted images from specific pages (e.g. image-only PDF pages) in image_assets."""
+        seen = {a["filename"] for a in self.image_assets}
+        for p in pages:
+            for asset in self._page_assets.get(p, []):
+                if asset["filename"] not in seen:
+                    self.image_assets.append(asset)
+                    seen.add(asset["filename"])

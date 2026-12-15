@@ -507,6 +507,9 @@ def extract_page_elements(
                         path_h.append((y1, x0, x1))
                         path_v.append((x0, y0, y1))
                         path_v.append((x1, y0, y1))
+                        if dx >= 120.0 and 12.0 <= dy <= 150.0:
+                            fill_h.append((y0, x0, x1))
+                            fill_h.append((y1, x0, x1))
             elif op in ("S", "s", "B", "B*", "b", "b*") and vector_lines_out is not None:
                 if op in ("s", "b", "b*") and cur_pt is not None and sub_start is not None:
                     _add_seg(cur_pt, sub_start)
@@ -556,6 +559,7 @@ def extract_page_elements(
                                     ext=ext,
                                     mime=mime,
                                     alt=f"page_{page_num}_image_{image_count}",
+                                    page=page_num,
                                 )
                                 if img_md:
                                     # Top y of image box in PDF coords is ctm[5] + ctm[3] (or ctm[5] if flipped)
@@ -841,6 +845,204 @@ def extract_vector_grid_tables(
         if len(used_cols) < 2:
             continue
         trimmed = [[row[c] for c in used_cols] for row in grid]
+        tbl_md = format_markdown_table(trimmed)
+        if tbl_md:
+            tables.append(TableAnchor(y=y_top, x=x_min, markdown=tbl_md))
+            consumed_span_ids.update(assigned_ids)
+
+    if not tables:
+        return spans, []
+    remaining = [sp for idx, sp in enumerate(spans) if idx not in consumed_span_ids]
+    return remaining, tables
+
+
+def extract_horizontal_rule_tables(
+    spans: list[TextSpan],
+    h_lines: list[tuple[float, float, float]],
+) -> tuple[list[TextSpan], list[TableAnchor]]:
+    """Extract borderless / horizontal-rule-only PDF tables (e.g. HTML/Markdown/Word/booktabs).
+
+    Uses horizontal vector rules or row-shading edges for row bands and X-projection whitespace
+    gutters across all spans in the table box for column boundaries. Handles wrapped multi-line
+    CJK/EN cells without vertical border lines.
+    """
+    if not spans or len(h_lines) < 2:
+        return spans, []
+
+    mh = [seg for seg in _merge_1d_segments(h_lines) if (seg[2] - seg[1]) >= 120.0]
+    if len(mh) < 2:
+        return spans, []
+
+    # Cluster horizontal rules with matching X-span (>= 75% overlap)
+    clusters: list[list[tuple[float, float, float]]] = []
+    for seg in sorted(mh, key=lambda t: -t[0]):
+        _, x0, x1 = seg
+        placed = False
+        for cl in clusters:
+            cx0 = min(s[1] for s in cl)
+            cx1 = max(s[2] for s in cl)
+            ov = min(x1, cx1) - max(x0, cx0)
+            max_w = max(x1 - x0, cx1 - cx0, 1.0)
+            if ov / max_w >= 0.75:
+                cl.append(seg)
+                placed = True
+                break
+        if not placed:
+            clusters.append([seg])
+
+    tables: list[TableAnchor] = []
+    consumed_span_ids: set[int] = set()
+    bullet_markers = {"•", "●", "▪", "■", "◦", "‣", "–", "—", "-", "*", "·", "○", "◆", "◇", "▶"}
+
+    for cl in clusters:
+        raw_ys = sorted({round(s[0], 1) for s in cl}, reverse=True)
+        ys: list[float] = []
+        for y in raw_ys:
+            if not ys or abs(y - ys[-1]) >= 8.0:
+                ys.append(y)
+        if len(ys) < 2:
+            continue
+
+        x_min = min(s[1] for s in cl)
+        x_max = max(s[2] for s in cl)
+        y_top_rule, y_bot_rule = ys[0], ys[-1]
+
+        # Check if there is an unbordered header row immediately above ys[0] (common in HTML/MD tables)
+        header_above = [
+            (i, sp)
+            for i, sp in enumerate(spans)
+            if i not in consumed_span_ids
+            and sp.text.strip()
+            and (x_min - 4.0) <= sp.x <= (x_max + 4.0)
+            and (y_top_rule + 1.0) <= (sp.y + sp.font_size * 0.25) <= (y_top_rule + 32.0)
+        ]
+        # Only include header_above if it looks like a compact multi-column header (at least 2 spans)
+        y_top = y_top_rule
+        if len(header_above) >= 2:
+            max_hy = max(sp.y + sp.font_size for _, sp in header_above)
+            ys = [max_hy + 2.0] + ys
+            y_top = ys[0]
+
+        if len(ys) < 3 or (y_top - y_bot_rule) < 22.0:
+            continue
+
+        in_table: list[tuple[int, TextSpan]] = []
+        for s_idx, sp in enumerate(spans):
+            if s_idx in consumed_span_ids or not sp.text.strip():
+                continue
+            ref_x = sp.x + min(sp.font_size * 0.4, max(0.0, (sp.end_x - sp.x) * 0.25))
+            ref_y = sp.y + sp.font_size * 0.25
+            if (x_min - 4.0) <= ref_x <= (x_max + 4.0) and (y_bot_rule - 4.0) <= ref_y <= (y_top + 4.0):
+                in_table.append((s_idx, sp))
+
+        if len(in_table) < 4:
+            continue
+
+        med_fs = statistics.median(sp.font_size for _, sp in in_table)
+        min_gutter = max(5.5, med_fs * 0.55)
+
+        # X-projection coverage histogram at 1pt resolution to find vertical whitespace gutters
+        ix0 = int(math.floor(x_min))
+        ix1 = int(math.ceil(x_max))
+        width = ix1 - ix0 + 1
+        if width < 80 or width > 3000:
+            continue
+        cov = [0] * width
+        for _, sp in in_table:
+            a = max(0, int(math.floor(sp.x)) - ix0)
+            b = min(width - 1, int(math.ceil(sp.end_x)) - ix0)
+            for k in range(a, b + 1):
+                cov[k] += 1
+
+        # Trim leading/trailing empty margins
+        left_nz = next((i for i, c in enumerate(cov) if c > 0), -1)
+        right_nz = next((i for i in range(width - 1, -1, -1) if cov[i] > 0), -1)
+        if left_nz == -1 or right_nz <= left_nz:
+            continue
+
+        gutters: list[float] = []
+        run_start = -1
+        for i in range(left_nz, right_nz + 1):
+            if cov[i] == 0:
+                if run_start == -1:
+                    run_start = i
+            else:
+                if run_start != -1:
+                    if (i - run_start) >= min_gutter:
+                        gutters.append(ix0 + (run_start + i) * 0.5)
+                    run_start = -1
+
+        n_cols = len(gutters) + 1
+        if n_cols < 2 or n_cols > 12:
+            continue
+
+        col_bounds = [x_min - 10.0] + gutters + [x_max + 10.0]
+
+        def _col_index(sp: TextSpan) -> int:
+            cx = sp.x + min(sp.font_size * 0.4, max(0.0, (sp.end_x - sp.x) * 0.25))
+            for c in range(n_cols):
+                if col_bounds[c] <= cx <= col_bounds[c + 1]:
+                    return c
+            return n_cols - 1
+
+        # Build rows from horizontal rule bands (sub-splitting tall booktabs body bands if needed)
+        grid: list[list[str]] = []
+        assigned_ids: list[int] = []
+        for r in range(len(ys) - 1):
+            band_top, band_bot = ys[r], ys[r + 1]
+            band_items = [
+                (s_idx, sp)
+                for s_idx, sp in in_table
+                if (band_bot - 2.5) <= (sp.y + sp.font_size * 0.25) <= (band_top + 2.5)
+            ]
+            if not band_items:
+                continue
+
+            band_h = band_top - band_bot
+            # Check if this band is a tall unruled body (e.g. 3-line booktabs table) with multiple logical rows
+            col0_lines = _group_span_subset([sp for _, sp in band_items if _col_index(sp) == 0], col_id=0)
+            if band_h > med_fs * 6.0 and len(col0_lines) >= 2:
+                # Split band into sub-rows anchored by col0 line Ys
+                sub_ys = [band_top] + [(col0_lines[k].y + col0_lines[k + 1].y) * 0.5 for k in range(len(col0_lines) - 1)] + [band_bot]
+                sub_bands = [(sub_ys[k], sub_ys[k + 1]) for k in range(len(sub_ys) - 1)]
+            else:
+                sub_bands = [(band_top, band_bot)]
+
+            for sb_top, sb_bot in sub_bands:
+                cell_spans: list[list[TextSpan]] = [[] for _ in range(n_cols)]
+                for s_idx, sp in band_items:
+                    ry = sp.y + sp.font_size * 0.25
+                    if (sb_bot - 2.0) <= ry <= (sb_top + 2.0):
+                        cell_spans[_col_index(sp)].append(sp)
+                        assigned_ids.append(s_idx)
+                row_strs: list[str] = []
+                for c in range(n_cols):
+                    if not cell_spans[c]:
+                        row_strs.append("")
+                        continue
+                    vlines = _group_span_subset(cell_spans[c], col_id=0)
+                    merged_cell = ""
+                    for vl in vlines:
+                        merged_cell = smart_join_text(merged_cell, vl.text)
+                    row_strs.append(merged_cell.strip())
+                if any(row_strs):
+                    grid.append(row_strs)
+
+        if len(grid) < 2:
+            continue
+        used_cols = [c for c in range(n_cols) if any(row[c] for row in grid)]
+        if len(used_cols) < 2:
+            continue
+        trimmed = [[row[c] for c in used_cols] for row in grid]
+        total_cells = len(trimmed) * len(used_cols)
+        non_empty = sum(1 for row in trimmed for cell in row if cell)
+        if non_empty < 4 or (non_empty / max(total_cells, 1)) < 0.40:
+            continue
+        if len(used_cols) == 2:
+            col0_vals = [row[0] for row in trimmed if row[0]]
+            if col0_vals and (sum(1 for v in col0_vals if v in bullet_markers) / len(col0_vals)) >= 0.6:
+                continue
+
         tbl_md = format_markdown_table(trimmed)
         if tbl_md:
             tables.append(TableAnchor(y=y_top, x=x_min, markdown=tbl_md))
