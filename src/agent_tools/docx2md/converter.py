@@ -187,16 +187,21 @@ class _DocxContext:
         self._load_notes("word/endnotes.xml", self.endnotes, "endnote")
         self._load_comments()
 
-    def _load_rels(self) -> None:
-        root = self._read_xml("word/_rels/document.xml.rels")
+    def _read_rels_map(self, rels_path: str) -> dict[str, tuple[str, str]]:
+        root = self._read_xml(rels_path)
         if root is None:
-            return
+            return {}
+        out: dict[str, tuple[str, str]] = {}
         for rel in root:
             rid = rel.attrib.get("Id")
             target = rel.attrib.get("Target", "")
             mode = rel.attrib.get("TargetMode", "")
             if rid:
-                self.rels[rid] = (target, mode)
+                out[rid] = (target, mode)
+        return out
+
+    def _load_rels(self) -> None:
+        self.rels = self._read_rels_map("word/_rels/document.xml.rels")
 
     def _load_styles(self) -> None:
         root = self._read_xml("word/styles.xml")
@@ -221,8 +226,8 @@ class _DocxContext:
                         outline_lvl = int(val) + 1  # 0-based -> H1..H6
 
             lower = f"{sid} {sname}".lower()
-            is_code = any(k in lower for k in ("code", "verbatim", "preformatted", "listing", "代码"))
-            is_quote = any(k in lower for k in ("quote", "blockquote", "引用"))
+            is_code = any(k in lower for k in ("code", "verbatim", "preformatted", "listing", "代码", "代碼", "程式碼"))
+            is_quote = any(k in lower for k in ("quote", "blockquote", "引用", "引文", "引言"))
 
             style_num_id: str | None = None
             style_ilvl: int = 0
@@ -329,19 +334,19 @@ class _DocxContext:
             seen.add(cur)
             st = self.styles.get(cur)
             if st is None:
-                m = re.match(r"^(?:heading|标题)\s*(\d)$", cur, re.I)
+                m = re.match(r"^(?:heading|标题|標題)\s*(\d)$", cur, re.I)
                 if m:
                     return min(6, int(m.group(1)))
                 break
             if st["outline_lvl"] is not None and 1 <= st["outline_lvl"] <= 6:
                 return st["outline_lvl"]
             sname = st["name"]
-            m = re.match(r"^(?:heading|标题)\s*(\d)$", sname, re.I)
+            m = re.match(r"^(?:heading|标题|標題)\s*(\d)$", sname, re.I)
             if m:
                 return min(6, int(m.group(1)))
-            if sname.lower() in ("title", "文档标题"):
+            if sname.lower() in ("title", "文档标题", "文件標題"):
                 return 1
-            if sname.lower() in ("subtitle", "副标题"):
+            if sname.lower() in ("subtitle", "副标题", "副標題"):
                 return 2
             cur = st["based_on"]
         return 0
@@ -586,11 +591,20 @@ class _DocxContext:
                 eq_str = " ".join(e for e in eqs if e)
                 if eq_str:
                     parts.append(f"$${eq_str}$$")
-            elif tag == f"{W}ins":  # Tracked insertion
+            elif tag in (f"{W}ins", f"{W}moveTo"):  # Tracked insertion / move destination
                 for sub_r in child.findall(f"{W}r"):
                     parts.append(self._render_run(sub_r, suppress_format))
+            elif tag == f"{W}ruby":  # CJK phonetic ruby: extract base text only
+                rbase = child.find(f"{W}rubyBase")
+                if rbase is not None:
+                    for sub_r in rbase.findall(f"{W}r"):
+                        parts.append(self._render_run(sub_r, suppress_format))
 
-        return "".join(parts)
+        out = "".join(parts)
+        if not suppress_format and ("*" in out or "~" in out):
+            out = out.replace("******", "").replace("****", "").replace("~~~~", "")
+            out = re.sub(r"(?<!\*)\*\*(?!\*)", "", out) if False else out
+        return out
 
     def _iter_table_children(self, container: ET.Element, target_tag: str):
         for child in container:
@@ -678,7 +692,7 @@ class _DocxContext:
         """Yield <w:p> and <w:tbl> recursively across <w:sdt>, <w:ins>, <w:smartTag>, <w:customXml>, and textboxes."""
         for child in container:
             tag = child.tag
-            if tag == f"{W}del":
+            if tag in (f"{W}del", f"{W}moveFrom"):
                 continue
             if tag in (f"{W}p", f"{W}tbl"):
                 yield child
@@ -703,9 +717,16 @@ class _DocxContext:
                     fb = child.find(f"{MC}Fallback")
                     if fb is not None:
                         yield from self._iter_textboxes(fb)
+            elif child.tag == f"{W}drawing" and self.options.strip_watermarks:
+                doc_pr = child.find(f".//{WP}docPr")
+                if doc_pr is not None:
+                    label = f"{doc_pr.attrib.get('name', '')} {doc_pr.attrib.get('descr', '')}".lower()
+                    if "watermark" in label or "水印" in label:
+                        continue
+                yield from self._iter_textboxes(child)
             elif child.tag == f"{W}txbxContent":
                 yield from self._iter_block_elements(child)
-            elif child.tag != f"{W}del":
+            elif child.tag not in (f"{W}del", f"{W}moveFrom"):
                 yield from self._iter_textboxes(child)
 
     def _render_container_blocks(self, container: ET.Element) -> list[str]:
@@ -794,11 +815,19 @@ class _DocxContext:
         )
         seen: set[str] = set()
         collected: list[str] = []
+        base_rels = self.rels
         for part in parts:
             root = self._read_xml(part)
             if root is None:
                 continue
-            for blk in self._render_container_blocks(root):
+            part_name = Path(part).name
+            part_rels = self._read_rels_map(f"word/_rels/{part_name}.rels")
+            self.rels = {**base_rels, **part_rels} if part_rels else base_rels
+            try:
+                blks = self._render_container_blocks(root)
+            finally:
+                self.rels = base_rels
+            for blk in blks:
                 clean_b = blk.strip()
                 # Skip standalone page number artifacts
                 if not clean_b or re.fullmatch(r"(?:page\s*)?\d+(?:\s*(?:/|of)\s*\d+)?", clean_b, re.I):

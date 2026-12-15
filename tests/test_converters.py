@@ -398,5 +398,49 @@ class TestAgentTools(unittest.TestCase):
         self.assertEqual(meta["color"], "#0284C7")
 
 
+
+    def test_trilingual_cmap_and_docx_hardening(self) -> None:
+        from agent_tools.pdf2md.cmap import ToUnicodeCMap
+
+        # Overlapping bfrange: single-code <109d><109d><96fb> must override broader <0fff><10ff><7f72>
+        cmap_stream = (
+            b"1 begincodespacerange\n<0000><ffff>\nendcodespacerange\n"
+            b"2 beginbfrange\n<0fff><10ff><7f72>\n<109d><109d><96fb>\nendbfrange\n"
+        )
+        cmap = ToUnicodeCMap.parse(cmap_stream)
+        self.assertEqual(cmap.decode_bytes(b"\x10\x9d"), "電")
+
+        # Traditional Chinese DOCX: 標題 1 style, adjacent bold merge, <w:ruby>, <w:moveFrom> skip
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr(
+                "word/styles.xml",
+                """<?xml version="1.0" encoding="UTF-8"?>
+                <w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+                  <w:style w:type="paragraph" w:styleId="TC1"><w:name w:val="標題 1"/></w:style>
+                </w:styles>""",
+            )
+            zf.writestr(
+                "word/document.xml",
+                """<?xml version="1.0" encoding="UTF-8"?>
+                <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+                  <w:body>
+                    <w:p><w:pPr><w:pStyle w:val="TC1"/></w:pPr><w:r><w:t>繁體合約書</w:t></w:r></w:p>
+                    <w:p>
+                      <w:r><w:rPr><w:b/></w:rPr><w:t>佛光</w:t></w:r>
+                      <w:r><w:rPr><w:b/></w:rPr><w:t>大學</w:t></w:r>
+                      <w:ruby><w:rt><w:r><w:t>fǎ</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>法</w:t></w:r></w:rubyBase></w:ruby>
+                    </w:p>
+                    <w:moveFrom><w:p><w:r><w:t>OLD_MOVED_CLAUSE</w:t></w:r></w:p></w:moveFrom>
+                  </w:body>
+                </w:document>""",
+            )
+        res = docx_to_markdown(buf.getvalue())
+        self.assertIn("# 繁體合約書", res.markdown)
+        self.assertIn("**佛光大學**法", res.markdown)
+        self.assertNotIn("****", res.markdown)
+        self.assertNotIn("OLD_MOVED_CLAUSE", res.markdown)
+
+
 if __name__ == "__main__":
     unittest.main()

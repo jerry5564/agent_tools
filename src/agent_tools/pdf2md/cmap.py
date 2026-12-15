@@ -150,7 +150,10 @@ class ToUnicodeCMap:
                 lo_i = int(src_lo, 16)
                 hi_i = int(src_hi, 16)
                 if dst_hex is not None:
-                    cmap.ranges.append((blen, lo_i, hi_i, int(dst_hex, 16)))
+                    if lo_i == hi_i:
+                        cmap.char_map[(blen, lo_i)] = _hex_to_unicode(dst_hex)
+                    else:
+                        cmap.ranges.append((blen, lo_i, hi_i, int(dst_hex, 16)))
                 elif dst_arr is not None:
                     vals = [_hex_to_unicode(h) for h in re.findall(r"<([0-9A-Fa-f]+)>", dst_arr)]
                     cmap.ranges.append((blen, lo_i, hi_i, vals))
@@ -174,7 +177,7 @@ class ToUnicodeCMap:
                     i += blen
                     matched = True
                     break
-                for rlen, lo, hi, dst in self.ranges:
+                for rlen, lo, hi, dst in reversed(self.ranges):
                     if rlen == blen and lo <= code <= hi:
                         offset = code - lo
                         if isinstance(dst, list):
@@ -211,6 +214,10 @@ class FontDecoder:
         base_encoding: str = "cp1252",
         differences: dict[int, str] | None = None,
         is_cid: bool = False,
+        first_char: int = 0,
+        widths: list[float] | None = None,
+        cid_widths: dict[int, float] | None = None,
+        cid_default_width: float = 1000.0,
     ):
         self.name = name
         self.is_bold = is_bold
@@ -219,6 +226,10 @@ class FontDecoder:
         self.base_encoding = base_encoding
         self.differences = differences or {}
         self.is_cid = is_cid
+        self.first_char = first_char
+        self.widths = widths
+        self.cid_widths = cid_widths
+        self.cid_default_width = cid_default_width
 
     @classmethod
     def from_font_dict(cls, doc: PdfDocument, font_dict: dict[str, Any]) -> FontDecoder:
@@ -274,6 +285,63 @@ class FontDecoder:
                     0x7C: "—",
                 }
 
+        # Map Wingdings / Symbol bullet codes when ToUnicode is absent
+        if cmap is None and not differences:
+            if "wingdings" in lower:
+                differences = {0x6C: "•", 0x6E: "•", 0x75: "•", 0x76: "•", 0xA7: "•", 0xFC: "•"}
+            elif lower == "symbol" or lower.endswith("+symbol"):
+                differences = {0xB7: "•"}
+
+        # Parse exact glyph widths (/Widths for simple fonts, /DW & /W for CID Type0)
+        first_char = 0
+        widths: list[float] | None = None
+        cid_widths: dict[int, float] | None = None
+        cid_default_width = 1000.0
+
+        if not is_cid:
+            fc_val = doc.resolve(font_dict.get("FirstChar"))
+            w_arr = doc.resolve(font_dict.get("Widths"))
+            if isinstance(fc_val, int) and isinstance(w_arr, list) and w_arr:
+                first_char = fc_val
+                widths = [float(v) if isinstance(v, (int, float)) else 500.0 for v in w_arr]
+        else:
+            desc = doc.resolve(font_dict.get("DescendantFonts"))
+            if isinstance(desc, list) and desc:
+                cid_font = doc.resolve(desc[0])
+                if isinstance(cid_font, dict):
+                    dw = doc.resolve(cid_font.get("DW"))
+                    if isinstance(dw, (int, float)) and dw > 0:
+                        cid_default_width = float(dw)
+                    w_arr = doc.resolve(cid_font.get("W"))
+                    if isinstance(w_arr, list) and w_arr:
+                        parsed_cw: dict[int, float] = {}
+                        wi = 0
+                        wn = len(w_arr)
+                        while wi < wn:
+                            c_start = doc.resolve(w_arr[wi])
+                            if not isinstance(c_start, int):
+                                wi += 1
+                                continue
+                            if wi + 1 >= wn:
+                                break
+                            nxt = doc.resolve(w_arr[wi + 1])
+                            if isinstance(nxt, list):
+                                for offset, wv in enumerate(nxt):
+                                    if isinstance(wv, (int, float)):
+                                        parsed_cw[c_start + offset] = float(wv)
+                                wi += 2
+                            elif isinstance(nxt, int) and wi + 2 < wn:
+                                wv = doc.resolve(w_arr[wi + 2])
+                                if isinstance(wv, (int, float)) and nxt >= c_start and (nxt - c_start) <= 65535:
+                                    wf = float(wv)
+                                    for cid in range(c_start, nxt + 1):
+                                        parsed_cw[cid] = wf
+                                wi += 3
+                            else:
+                                wi += 1
+                        if parsed_cw:
+                            cid_widths = parsed_cw
+
         return cls(
             name=fname,
             is_bold=is_bold,
@@ -282,7 +350,36 @@ class FontDecoder:
             base_encoding=base_encoding,
             differences=differences,
             is_cid=is_cid,
+            first_char=first_char,
+            widths=widths,
+            cid_widths=cid_widths,
+            cid_default_width=cid_default_width,
         )
+
+    def measure_raw_width(self, raw: bytes, eff_size: float, horiz_scale: float = 1.0) -> float | None:
+        """Compute exact PDF glyph advance width in user-space units using /Widths or CID /W."""
+        if not raw:
+            return 0.0
+        if self.widths is not None:
+            total = 0.0
+            fc = self.first_char
+            wlen = len(self.widths)
+            for b in raw:
+                idx = b - fc
+                if 0 <= idx < wlen:
+                    total += self.widths[idx]
+                else:
+                    total += 500.0
+            return (total / 1000.0) * eff_size * horiz_scale
+        if self.is_cid and self.cid_widths is not None and len(raw) >= 2 and len(raw) % 2 == 0:
+            total = 0.0
+            dw = self.cid_default_width
+            cw = self.cid_widths
+            for i in range(0, len(raw), 2):
+                cid = (raw[i] << 8) | raw[i + 1]
+                total += cw.get(cid, dw)
+            return (total / 1000.0) * eff_size * horiz_scale
+        return None
 
     def decode(self, raw: bytes) -> str:
         if self.cmap is not None:

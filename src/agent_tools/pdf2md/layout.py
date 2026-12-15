@@ -74,15 +74,15 @@ def _estimate_text_width(text: str, eff_size: float, horiz_scale: float = 1.0) -
     w = 0.0
     for ch in text:
         if is_cjk_char(ch):
-            w += 0.96
+            w += 1.00
         elif ch in "ilIjtf.,;:'!| ":
             w += 0.28
         elif ch in "mwMW@#%&":
-            w += 0.72
+            w += 0.80
         elif ch.isupper():
-            w += 0.56
+            w += 0.66
         else:
-            w += 0.44
+            w += 0.50
     return w * eff_size * horiz_scale
 
 
@@ -298,7 +298,7 @@ def extract_page_elements(
         current_font: FontDecoder | None = None
         operands: list[Any] = []
 
-        def emit_decoded(decoded: str, extra_shift: float = 0.0) -> None:
+        def emit_decoded(decoded: str, extra_shift: float = 0.0, raw_bytes: bytes | None = None) -> None:
             nonlocal tm
             if not decoded:
                 return
@@ -308,7 +308,13 @@ def extract_page_elements(
             eff_size = scale_x * abs(font_size)
             if eff_size < 1.0:
                 eff_size = abs(font_size) or 12.0
-            est_w = _estimate_text_width(decoded, eff_size, horiz_scale) + extra_shift * max(scale_x, 1.0)
+            measured = (
+                current_font.measure_raw_width(raw_bytes, eff_size, horiz_scale)
+                if (current_font is not None and raw_bytes is not None)
+                else None
+            )
+            base_w = measured if measured is not None else _estimate_text_width(decoded, eff_size, horiz_scale)
+            est_w = base_w + extra_shift * max(scale_x, 1.0)
             adv = max(est_w, 0.0) / max(scale_x, 1e-6)
 
             if strip_watermarks and (any(mc_skip_stack) or _is_diagonal_matrix(trm)):
@@ -393,39 +399,44 @@ def extract_page_elements(
                 tm = tlm
             elif op == "Tj" and in_text and operands:
                 if isinstance(operands[-1], bytes):
-                    emit_decoded(decode_raw(operands[-1]))
+                    emit_decoded(decode_raw(operands[-1]), raw_bytes=operands[-1])
             elif op == "'" and in_text and operands:
                 tlm = _mat_mul((1.0, 0.0, 0.0, 1.0, 0.0, -leading), tlm)
                 tm = tlm
                 if isinstance(operands[-1], bytes):
-                    emit_decoded(decode_raw(operands[-1]))
+                    emit_decoded(decode_raw(operands[-1]), raw_bytes=operands[-1])
             elif op == '"' and in_text and len(operands) >= 3:
                 tlm = _mat_mul((1.0, 0.0, 0.0, 1.0, 0.0, -leading), tlm)
                 tm = tlm
                 if isinstance(operands[-1], bytes):
-                    emit_decoded(decode_raw(operands[-1]))
+                    emit_decoded(decode_raw(operands[-1]), raw_bytes=operands[-1])
             elif op == "TJ" and in_text and operands:
                 arr = operands[-1]
                 if isinstance(arr, list):
                     buf_parts: list[str] = []
+                    raw_buf = bytearray()
                     extra_shift = 0.0
                     for item in arr:
                         if isinstance(item, bytes):
                             buf_parts.append(decode_raw(item))
+                            raw_buf.extend(item)
                         elif isinstance(item, (int, float)):
                             shift = -float(item) / 1000.0 * abs(font_size) * horiz_scale
                             if shift > abs(font_size) * 1.5:
                                 if buf_parts:
-                                    emit_decoded("".join(buf_parts), extra_shift)
+                                    emit_decoded("".join(buf_parts), extra_shift, raw_bytes=bytes(raw_buf))
                                     buf_parts.clear()
+                                    raw_buf.clear()
                                     extra_shift = 0.0
                                 tm = _mat_mul((1.0, 0.0, 0.0, 1.0, shift, 0.0), tm)
                             else:
-                                if float(item) < -200 and buf_parts and not buf_parts[-1].endswith(" "):
-                                    buf_parts.append(" ")
+                                if float(item) < -220 and buf_parts and not buf_parts[-1].endswith(" "):
+                                    last_ch = buf_parts[-1][-1] if buf_parts[-1] else ""
+                                    if not is_cjk_char(last_ch):
+                                        buf_parts.append(" ")
                                 extra_shift += shift
                     if buf_parts:
-                        emit_decoded("".join(buf_parts), extra_shift)
+                        emit_decoded("".join(buf_parts), extra_shift, raw_bytes=bytes(raw_buf))
             elif op == "Do" and operands:
                 xname = operands[-1]
                 key = xname.value if isinstance(xname, PdfName) else str(xname)
@@ -602,7 +613,9 @@ def _group_span_subset(spans: list[TextSpan], col_id: int = 0) -> list[VisualLin
         for sp in row:
             if prev is not None:
                 gap = sp.x - prev.end_x
-                space_thresh = max(1.8, min(prev.font_size, sp.font_size) * 0.22)
+                min_fs = min(prev.font_size, sp.font_size)
+                cjk_adj = bool(merged_text and sp.text and is_cjk_char(merged_text[-1]) and is_cjk_char(sp.text[0]))
+                space_thresh = max(4.2, min_fs * 0.48) if cjk_adj else max(1.8, min_fs * 0.24)
                 if gap > space_thresh and not merged_text.endswith(" ") and not sp.text.startswith(" "):
                     merged_text += " "
             merged_text += sp.text
@@ -653,9 +666,12 @@ def _detect_two_column_split(spans: list[TextSpan]) -> tuple[float, float, float
     start_gx = min_x + page_w * 0.42
     end_gx = min_x + page_w * 0.58
     gx = start_gx
+    med_fs = statistics.median(s.font_size for s in spans)
+    min_gutter = max(11.0, med_fs * 1.05)
+
     while gx <= end_gx:
-        left_s = [s for s in spans if s.x < gx - 4.0 and s.end_x <= gx + 14.0]
-        right_s = [s for s in spans if s.x >= gx - 2.0]
+        left_s = [s for s in spans if s.x < gx and s.end_x <= gx + 8.0]
+        right_s = [s for s in spans if s.x >= gx]
         if len(left_s) >= 10 and len(right_s) >= 10:
             left_by_y: dict[int, list[TextSpan]] = {}
             right_by_y: dict[int, list[TextSpan]] = {}
@@ -669,14 +685,14 @@ def _detect_two_column_split(spans: list[TextSpan]) -> tuple[float, float, float
                 y_bot = overlap_ys[0] * 6.0 - 6.0
                 y_top = overlap_ys[-1] * 6.0 + 6.0
                 band = [s for s in spans if y_bot <= s.y <= y_top]
-                b_cross = [s for s in band if s.x < gx - 4.0 and s.end_x > gx + 14.0]
-                if band and (len(b_cross) / len(band)) < 0.08:
+                b_cross = [s for s in band if s.x < gx - 2.0 and s.end_x > gx + 2.0]
+                if band and (len(b_cross) / len(band)) < 0.04:
                     # Invariant 1: Right-column left margin alignment across overlapping rows
                     r_starts = [min(s.x for s in right_by_y[yk]) for yk in overlap_ys]
                     r_med = statistics.median(r_starts)
                     aligned_r = sum(1 for rx in r_starts if abs(rx - r_med) <= 16.0)
                     if aligned_r / len(r_starts) >= 0.65:
-                        # Invariant 2: Left-column starts also align and both columns have prose width
+                        # Invariant 2: Left-column starts also align and both columns have prose width + real gutter
                         l_starts = [min(s.x for s in left_by_y[yk]) for yk in overlap_ys]
                         l_med = statistics.median(l_starts)
                         aligned_l = sum(1 for lx in l_starts if abs(lx - l_med) <= 20.0)
@@ -690,7 +706,7 @@ def _detect_two_column_split(spans: list[TextSpan]) -> tuple[float, float, float
                             aligned_l / len(l_starts) >= 0.60
                             and l_width >= 110.0
                             and r_width >= 110.0
-                            and med_gap >= 6.0
+                            and med_gap >= min_gutter
                         ):
                             score = len(overlap_ys) * 10.0 + med_gap - len(b_cross) * 25.0
                             if best is None or score > best[0]:
@@ -715,9 +731,9 @@ def group_spans_into_lines(spans: list[TextSpan]) -> list[VisualLine]:
     top_spans = [s for s in clean_spans if s.y > y_top]
     bot_spans = [s for s in clean_spans if s.y < y_bot]
     mid_spans = [s for s in clean_spans if y_bot <= s.y <= y_top]
-    left_spans = [s for s in mid_spans if s.x < gx - 4.0 and s.end_x <= gx + 14.0]
-    right_spans = [s for s in mid_spans if s.x >= gx - 2.0]
-    cross_spans = [s for s in mid_spans if s.x < gx - 4.0 and s.end_x > gx + 14.0]
+    left_spans = [s for s in mid_spans if s.x < gx and s.end_x <= gx + 8.0]
+    right_spans = [s for s in mid_spans if s.x >= gx]
+    cross_spans = [s for s in mid_spans if s.x < gx and s.end_x > gx + 8.0]
 
     # Emit Top -> Left Column -> Right Column -> Bottom (any rare crossing spans attach to nearest zone)
     lines: list[VisualLine] = []
@@ -803,6 +819,13 @@ def _detect_table_block(lines: list[VisualLine], start_idx: int) -> tuple[str | 
         non_empty = sum(1 for row in grid for c in row if c.strip())
         if total_cells > 0 and (non_empty / total_cells) < 0.35:
             return None, start_idx
+
+    # Reject false prose-split tables where adjacent cells break a single ASCII word mid-word
+    for row in grid:
+        for ci in range(len(row) - 1):
+            a_c, b_c = row[ci].strip(), row[ci + 1].strip()
+            if a_c and b_c and a_c[-1].isascii() and a_c[-1].isalpha() and b_c[0].isascii() and b_c[0].islower():
+                return None, start_idx
 
     return format_markdown_table(grid), idx
 

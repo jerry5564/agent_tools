@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-tools"
-version = "0.3.4"
+version = "0.3.5"
 description = "Zero-dependency pure-Python document-to-Markdown converters (PDF, DOCX, DOC, XLSX, XLS, PPTX, HTML, EML, EPUB, CSV/TSV) + MIT SVG File Icon Kit for AI Agents and RAG."
 readme = "README.md"
 license = {text = "MIT"}

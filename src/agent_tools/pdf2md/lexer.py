@@ -141,7 +141,10 @@ class PdfParser:
                     pass
             out.append(b)
             self.pos += 1
-        return PdfName(out.decode("utf-8", errors="latin1"))
+        try:
+            return PdfName(out.decode("utf-8"))
+        except UnicodeDecodeError:
+            return PdfName(out.decode("latin1"))
 
     def _read_literal_string(self) -> bytes:
         self.pos += 1  # skip '('

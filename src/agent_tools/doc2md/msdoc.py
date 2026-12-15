@@ -218,7 +218,7 @@ def _resolve_word_fields(text: str, image_queue: list[str]) -> str:
 
 _BULLET_PREFIX_RE = re.compile(r"^(?:[•●▪■◦‣–—\-*])\s+(.*)$")
 _ORDERED_PREFIX_RE = re.compile(r"^(\d+)[.)、]\s+(.*)$")
-_CN_HEADING_RE = re.compile(r"^(?:第[一二三四五六七八九十百0-9]+[章节部分篇]|[一二三四五六七八九十]+、)\s*.+$")
+_CN_HEADING_RE = re.compile(r"^(?:第[一二三四五六七八九十百0-9]+[章节節部分篇]|[一二三四五六七八九十]+、)\s*.+$")
 
 
 def _word_text_to_markdown(raw_text: str, image_mds: list[str]) -> str:
