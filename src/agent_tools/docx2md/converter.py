@@ -592,14 +592,48 @@ class _DocxContext:
 
         return "".join(parts)
 
+    def _iter_table_children(self, container: ET.Element, target_tag: str):
+        for child in container:
+            if child.tag == target_tag:
+                yield child
+            elif child.tag == f"{W}sdt":
+                sc = child.find(f"{W}sdtContent")
+                if sc is not None:
+                    yield from self._iter_table_children(sc, target_tag)
+            elif child.tag in (f"{W}ins", f"{W}smartTag", f"{W}customXml"):
+                yield from self._iter_table_children(child, target_tag)
+
+    def _flatten_nested_table(self, tbl: ET.Element, depth: int = 0) -> str:
+        if depth > 64:
+            return ""
+        nested_rows: list[str] = []
+        for ntr in self._iter_table_children(tbl, f"{W}tr"):
+            ntexts: list[str] = []
+            for ntc in self._iter_table_children(ntr, f"{W}tc"):
+                parts: list[str] = []
+                for child in self._iter_block_elements(ntc):
+                    if child.tag == f"{W}p":
+                        t = self.render_paragraph_inline(child).strip()
+                        if t:
+                            parts.append(t)
+                    elif child.tag == f"{W}tbl":
+                        ft = self._flatten_nested_table(child, depth + 1)
+                        if ft:
+                            parts.append(ft)
+                if parts:
+                    ntexts.append(" ".join(parts))
+            if ntexts:
+                nested_rows.append(" / ".join(ntexts))
+        return "; ".join(nested_rows)
+
     def render_table(self, tbl: ET.Element) -> str:
         grid: list[list[str]] = []
         vmerge_values: dict[int, str] = {}
 
-        for tr in tbl.findall(f"{W}tr"):
+        for tr in self._iter_table_children(tbl, f"{W}tr"):
             row_cells: list[str] = []
             col_idx = 0
-            for tc in tr.findall(f"{W}tc"):
+            for tc in self._iter_table_children(tr, f"{W}tc"):
                 tc_pr = tc.find(f"{W}tcPr")
                 span = 1
                 vmerge_state: str | None = None
@@ -614,22 +648,15 @@ class _DocxContext:
                         vmerge_state = _attr(vm, "val") or "continue"
 
                 cell_paras: list[str] = []
-                for child in tc:
+                for child in self._iter_block_elements(tc):
                     if child.tag == f"{W}p":
                         txt = self.render_paragraph_inline(child).strip()
                         if txt:
                             cell_paras.append(txt)
                     elif child.tag == f"{W}tbl":
-                        # Flatten nested table cells cleanly
-                        nested_rows = []
-                        for ntr in child.findall(f"{W}tr"):
-                            ntexts = [
-                                " ".join(self.render_paragraph_inline(np).strip() for np in ntc.findall(f"{W}p")).strip()
-                                for ntc in ntr.findall(f"{W}tc")
-                            ]
-                            nested_rows.append(" / ".join(t for t in ntexts if t))
-                        if nested_rows:
-                            cell_paras.append("; ".join(nested_rows))
+                        ft = self._flatten_nested_table(child, depth=1)
+                        if ft:
+                            cell_paras.append(ft)
 
                 cell_text = "\n".join(cell_paras)
                 if vmerge_state == "restart":

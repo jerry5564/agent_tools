@@ -260,6 +260,20 @@ class FontDecoder:
                             differences[cur_code] = ch
                         cur_code += 1
 
+        # TeX Computer Modern OT1 fonts (CMR/CMBX/CMTI/CMSS/CMSL/CMCSC) encode ligatures at 0x0B-0x0F
+        if cmap is None and not differences:
+            short_font = fname.split("+")[-1].upper()
+            if re.match(r"^CM(?:R|BX|TI|SS|SL|CSC|MI|SY)\d*", short_font):
+                differences = {
+                    0x0B: "ff",
+                    0x0C: "fi",
+                    0x0D: "fl",
+                    0x0E: "ffi",
+                    0x0F: "ffl",
+                    0x7B: "–",
+                    0x7C: "—",
+                }
+
         return cls(
             name=fname,
             is_bold=is_bold,

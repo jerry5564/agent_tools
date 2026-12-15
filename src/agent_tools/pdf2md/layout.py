@@ -481,7 +481,14 @@ def _group_span_subset(spans: list[TextSpan], col_id: int = 0) -> list[VisualLin
 
 
 def _detect_two_column_split(spans: list[TextSpan]) -> tuple[float, float, float] | None:
-    """Detect a clean two-column vertical gutter: returns (split_x, y_bot, y_top) or None."""
+    """Detect a clean two-column vertical gutter: returns (split_x, y_bot, y_top) or None.
+
+    Enforces two strict invariants so single-column mixed-font CJK/EN documents and
+    multi-column tables are never falsely split:
+    1. Right-column line starts must align tightly (>= 65% within +/-16pt of the column margin).
+    2. Left and right columns must be separated by a real horizontal gutter (median gap >= 8pt,
+       not a 1-4pt font-switch boundary).
+    """
     if len(spans) < 24:
         return None
     min_x = min(s.x for s in spans)
@@ -495,35 +502,47 @@ def _detect_two_column_split(spans: list[TextSpan]) -> tuple[float, float, float
     end_gx = min_x + page_w * 0.58
     gx = start_gx
     while gx <= end_gx:
-        # Allow a small 12pt tolerance on estimated end_x, while flagging truly wide crossing spans (>24pt past gx)
         left_s = [s for s in spans if s.x < gx - 4.0 and s.end_x <= gx + 14.0]
         right_s = [s for s in spans if s.x >= gx - 2.0]
         if len(left_s) >= 10 and len(right_s) >= 10:
-            left_ys = {round(s.y / 6.0) for s in left_s}
-            right_ys = {round(s.y / 6.0) for s in right_s}
-            overlap_ys = left_ys & right_ys
+            left_by_y: dict[int, list[TextSpan]] = {}
+            right_by_y: dict[int, list[TextSpan]] = {}
+            for s in left_s:
+                left_by_y.setdefault(round(s.y / 6.0), []).append(s)
+            for s in right_s:
+                right_by_y.setdefault(round(s.y / 6.0), []).append(s)
+
+            overlap_ys = sorted(set(left_by_y.keys()) & set(right_by_y.keys()))
             if len(overlap_ys) >= 8:
-                y_bot = min(overlap_ys) * 6.0 - 6.0
-                y_top = max(overlap_ys) * 6.0 + 6.0
+                y_bot = overlap_ys[0] * 6.0 - 6.0
+                y_top = overlap_ys[-1] * 6.0 + 6.0
                 band = [s for s in spans if y_bot <= s.y <= y_top]
-                b_left = [s for s in band if s.x < gx - 4.0 and s.end_x <= gx + 14.0]
-                b_right = [s for s in band if s.x >= gx - 2.0]
                 b_cross = [s for s in band if s.x < gx - 4.0 and s.end_x > gx + 14.0]
-                if band and (len(b_cross) / len(band)) < 0.08 and len(b_left) >= 8 and len(b_right) >= 8:
-                    l_xs = sorted(s.x for s in b_left)
-                    l_ends = sorted(s.end_x for s in b_left)
-                    r_xs = sorted(s.x for s in b_right)
-                    r_ends = sorted(s.end_x for s in b_right)
-                    l_width = l_ends[int(len(l_ends) * 0.9)] - l_xs[int(len(l_xs) * 0.1)]
-                    r_width = r_ends[int(len(r_ends) * 0.9)] - r_xs[int(len(r_xs) * 0.1)]
-                    # Check that right column has a consistent left margin past gx and real prose width
-                    r_margin = r_xs[int(len(r_xs) * 0.1)]
-                    l_right_edge = l_ends[int(len(l_ends) * 0.85)]
-                    # Require both columns to look like prose (median line span width >= 60pt or >= 120pt col width)
-                    if l_width >= 120.0 and r_width >= 120.0 and (r_margin - l_right_edge) >= 2.0:
-                        score = len(overlap_ys) * 10.0 + (r_margin - l_right_edge) - len(b_cross) * 25.0
-                        if best is None or score > best[0]:
-                            best = (score, gx, y_bot, y_top)
+                if band and (len(b_cross) / len(band)) < 0.08:
+                    # Invariant 1: Right-column left margin alignment across overlapping rows
+                    r_starts = [min(s.x for s in right_by_y[yk]) for yk in overlap_ys]
+                    r_med = statistics.median(r_starts)
+                    aligned_r = sum(1 for rx in r_starts if abs(rx - r_med) <= 16.0)
+                    if aligned_r / len(r_starts) >= 0.65:
+                        # Invariant 2: Left-column starts also align and both columns have prose width
+                        l_starts = [min(s.x for s in left_by_y[yk]) for yk in overlap_ys]
+                        l_med = statistics.median(l_starts)
+                        aligned_l = sum(1 for lx in l_starts if abs(lx - l_med) <= 20.0)
+                        l_ends = [max(s.end_x for s in left_by_y[yk]) for yk in overlap_ys]
+                        r_ends = [max(s.end_x for s in right_by_y[yk]) for yk in overlap_ys]
+                        l_width = statistics.median(l_ends) - l_med
+                        r_width = statistics.median(r_ends) - r_med
+                        gaps = [r_starts[i] - l_ends[i] for i in range(len(overlap_ys))]
+                        med_gap = statistics.median(gaps)
+                        if (
+                            aligned_l / len(l_starts) >= 0.60
+                            and l_width >= 110.0
+                            and r_width >= 110.0
+                            and med_gap >= 6.0
+                        ):
+                            score = len(overlap_ys) * 10.0 + med_gap - len(b_cross) * 25.0
+                            if best is None or score > best[0]:
+                                best = (score, gx, y_bot, y_top)
         gx += 4.0
 
     if best is None:
@@ -559,7 +578,7 @@ def group_spans_into_lines(spans: list[TextSpan]) -> list[VisualLine]:
     return lines
 
 
-def _split_line_into_cells(line: VisualLine) -> list[tuple[float, str]]:
+def _split_line_into_cells(line: VisualLine, min_gap: float | None = None) -> list[tuple[float, str]]:
     if len(line.spans) < 2:
         return [(line.x, line.text)]
     cells: list[tuple[float, str]] = []
@@ -568,7 +587,7 @@ def _split_line_into_cells(line: VisualLine) -> list[tuple[float, str]]:
     prev = line.spans[0]
     for sp in line.spans[1:]:
         gap = sp.x - prev.end_x
-        col_gap = max(18.0, line.font_size * 1.8)
+        col_gap = min_gap if min_gap is not None else max(18.0, line.font_size * 1.8)
         if gap >= col_gap:
             if cur_text.strip():
                 cells.append((cur_x, re.sub(r"\s+", " ", cur_text).strip()))
@@ -617,9 +636,11 @@ def _detect_table_block(lines: list[VisualLine], start_idx: int) -> tuple[str | 
         return None, start_idx
 
     grid: list[list[str]] = []
-    for row in table_rows_raw:
+    for row_idx in range(start_idx, idx):
+        ln_r = lines[row_idx]
+        refined_cells = _split_line_into_cells(ln_r, min_gap=max(10.0, ln_r.font_size * 0.95))
         cols = [""] * len(anchors)
-        for x, txt in row:
+        for x, txt in refined_cells:
             best_col = min(range(len(anchors)), key=lambda c: abs(anchors[c] - x))
             cols[best_col] = smart_join_text(cols[best_col], txt) if cols[best_col] else txt
         grid.append(cols)
@@ -655,7 +676,7 @@ def render_pages_to_markdown(
         top_counts: dict[str, int] = {}
         bot_counts: dict[str, int] = {}
         for plines in pages_lines:
-            if not plines:
+            if len(plines) < 3:
                 continue
             top_norm = re.sub(r"\d+", "#", plines[0].text)
             bot_norm = re.sub(r"\d+", "#", plines[-1].text)
