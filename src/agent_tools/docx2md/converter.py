@@ -25,6 +25,8 @@ _PIC_NS = "http://schemas.openxmlformats.org/drawingml/2006/picture"
 _WP_NS = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
 _DC_NS = "http://purl.org/dc/elements/1.1/"
 _V_NS = "urn:schemas-microsoft-com:vml"
+_M_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+_ASVG_NS = "http://schemas.microsoft.com/office/drawing/2016/SVG/main"
 
 W = f"{{{_W_NS}}}"
 R = f"{{{_R_NS}}}"
@@ -32,6 +34,8 @@ A = f"{{{_A_NS}}}"
 WP = f"{{{_WP_NS}}}"
 DC = f"{{{_DC_NS}}}"
 V = f"{{{_V_NS}}}"
+M = f"{{{_M_NS}}}"
+ASVG = f"{{{_ASVG_NS}}}"
 
 _MONO_FONTS = frozenset(
     {
@@ -68,6 +72,85 @@ def _bool_prop(parent: ET.Element | None, tag: str) -> bool:
     return val not in ("0", "false", "False", "off")
 
 
+def _omml_to_latex(elem: ET.Element) -> str:
+    """Convert an Office Math Markup Language (<m:oMath>) subtree into readable LaTeX."""
+    tag = elem.tag
+    if tag == f"{M}t":
+        return elem.text or ""
+    if tag == f"{M}f":  # fraction
+        num = elem.find(f"{M}num")
+        den = elem.find(f"{M}den")
+        n_txt = _omml_to_latex(num).strip() if num is not None else ""
+        d_txt = _omml_to_latex(den).strip() if den is not None else ""
+        return f"\\frac{{{n_txt}}}{{{d_txt}}}"
+    if tag == f"{M}sSup":
+        base = elem.find(f"{M}e")
+        sup = elem.find(f"{M}sup")
+        b_txt = _omml_to_latex(base).strip() if base is not None else ""
+        s_txt = _omml_to_latex(sup).strip() if sup is not None else ""
+        return f"{b_txt}^{{{s_txt}}}"
+    if tag == f"{M}sSub":
+        base = elem.find(f"{M}e")
+        sub = elem.find(f"{M}sub")
+        b_txt = _omml_to_latex(base).strip() if base is not None else ""
+        s_txt = _omml_to_latex(sub).strip() if sub is not None else ""
+        return f"{b_txt}_{{{s_txt}}}"
+    if tag == f"{M}sSubSup":
+        base = elem.find(f"{M}e")
+        sub = elem.find(f"{M}sub")
+        sup = elem.find(f"{M}sup")
+        b_txt = _omml_to_latex(base).strip() if base is not None else ""
+        sb_txt = _omml_to_latex(sub).strip() if sub is not None else ""
+        sp_txt = _omml_to_latex(sup).strip() if sup is not None else ""
+        return f"{b_txt}_{{{sb_txt}}}^{{{sp_txt}}}"
+    if tag == f"{M}rad":
+        deg = elem.find(f"{M}deg")
+        base = elem.find(f"{M}e")
+        b_txt = _omml_to_latex(base).strip() if base is not None else ""
+        d_txt = _omml_to_latex(deg).strip() if deg is not None else ""
+        return f"\\sqrt[{d_txt}]{{{b_txt}}}" if d_txt else f"\\sqrt{{{b_txt}}}"
+    if tag == f"{M}d":  # delimited expression
+        dpr = elem.find(f"{M}dPr")
+        beg = "("
+        end = ")"
+        if dpr is not None:
+            bc = dpr.find(f"{M}begChr")
+            ec = dpr.find(f"{M}endChr")
+            if bc is not None and f"{M}val" in bc.attrib:
+                beg = bc.attrib[f"{M}val"]
+            if ec is not None and f"{M}val" in ec.attrib:
+                end = ec.attrib[f"{M}val"]
+        inner = ", ".join(_omml_to_latex(e).strip() for e in elem.findall(f"{M}e"))
+        return f"{beg}{inner}{end}"
+    if tag == f"{M}nary":
+        npr = elem.find(f"{M}naryPr")
+        op = "∑"
+        if npr is not None:
+            chr_el = npr.find(f"{M}chr")
+            if chr_el is not None and f"{M}val" in chr_el.attrib:
+                op = chr_el.attrib[f"{M}val"]
+        sub = elem.find(f"{M}sub")
+        sup = elem.find(f"{M}sup")
+        e_el = elem.find(f"{M}e")
+        res = op
+        if sub is not None and _omml_to_latex(sub).strip():
+            res += f"_{{{_omml_to_latex(sub).strip()}}}"
+        if sup is not None and _omml_to_latex(sup).strip():
+            res += f"^{{{_omml_to_latex(sup).strip()}}}"
+        if e_el is not None:
+            res += f" {_omml_to_latex(e_el).strip()}"
+        return res
+    if tag == f"{M}m":  # matrix
+        rows = []
+        for mr in elem.findall(f"{M}mr"):
+            cells = [_omml_to_latex(e).strip() for e in mr.findall(f"{M}e")]
+            rows.append(" & ".join(cells))
+        return "\\begin{matrix}" + " \\\\ ".join(rows) + "\\end{matrix}"
+    if tag in (f"{M}rPr", f"{M}fPr", f"{M}dPr", f"{M}naryPr", f"{M}radPr", f"{M}sSupPr", f"{M}sSubPr", f"{M}oMathParaPr"):
+        return ""
+    return "".join(_omml_to_latex(child) for child in elem)
+
+
 class _DocxContext:
     def __init__(self, zf: zipfile.ZipFile, options: ConvertOptions):
         self.zf = zf
@@ -78,6 +161,7 @@ class _DocxContext:
         self.abstract_levels: dict[str, dict[int, str]] = {}  # abstractNumId -> {ilvl: numFmt}
         self.footnotes: dict[str, str] = {}
         self.endnotes: dict[str, str] = {}
+        self.comments: dict[str, str] = {}
         self.list_counters: dict[tuple[str, int], int] = {}
         self.image_collector = ImageCollector(options, prefix='docx_img')
         self.warnings: list[str] = []
@@ -99,6 +183,7 @@ class _DocxContext:
         self._load_numbering()
         self._load_notes("word/footnotes.xml", self.footnotes, "footnote")
         self._load_notes("word/endnotes.xml", self.endnotes, "endnote")
+        self._load_comments()
 
     def _load_rels(self) -> None:
         root = self._read_xml("word/_rels/document.xml.rels")
@@ -196,6 +281,20 @@ class _DocxContext:
                     parts.append(txt)
             if parts:
                 target[nid] = " ".join(parts)
+
+    def _load_comments(self) -> None:
+        root = self._read_xml("word/comments.xml")
+        if root is None:
+            return
+        for cm in root.findall(f"{W}comment"):
+            cid = _attr(cm, "id")
+            author = _attr(cm, "author") or ""
+            if not cid:
+                continue
+            parts = [self.render_paragraph_inline(p).strip() for p in cm.findall(f"{W}p")]
+            body = " ".join(p for p in parts if p)
+            if body:
+                self.comments[cid] = f"[{author}] {body}" if author else body
 
     def get_metadata(self) -> dict[str, str]:
         meta: dict[str, str] = {}
@@ -331,6 +430,10 @@ class _DocxContext:
         if blip is None:
             return ""
         embed_id = blip.attrib.get(f"{R}embed") or blip.attrib.get(f"{R}link")
+        if not embed_id:
+            svg_blip = blip.find(f".//{ASVG}svgBlip")
+            if svg_blip is not None:
+                embed_id = svg_blip.attrib.get(f"{R}embed") or svg_blip.attrib.get(f"{R}link")
         doc_pr = elem.find(f".//{WP}docPr")
         alt = ""
         if doc_pr is not None:
@@ -387,6 +490,10 @@ class _DocxContext:
                 eid = _attr(child, "id")
                 if eid and eid in self.endnotes:
                     parts.append(f"[^e{eid}]")
+            elif tag == f"{W}commentReference":
+                cid = _attr(child, "id")
+                if cid and cid in self.comments:
+                    parts.append(f"[^c{cid}]")
 
         text = "".join(parts)
         if not text:
@@ -468,6 +575,15 @@ class _DocxContext:
                         field_text.append(self._render_run(child, suppress_format))
                     continue
                 parts.append(self._render_run(child, suppress_format))
+            elif tag == f"{M}oMath":
+                latex = _omml_to_latex(child).strip()
+                if latex:
+                    parts.append(f"${latex}$")
+            elif tag == f"{M}oMathPara":
+                eqs = [_omml_to_latex(om).strip() for om in child.findall(f"{M}oMath")]
+                eq_str = " ".join(e for e in eqs if e)
+                if eq_str:
+                    parts.append(f"$${eq_str}$$")
             elif tag == f"{W}ins":  # Tracked insertion
                 for sub_r in child.findall(f"{W}r"):
                     parts.append(self._render_run(sub_r, suppress_format))
@@ -625,6 +741,8 @@ class _DocxContext:
             notes_section.append(f"[^{fid}]: {ftext}")
         for eid, etext in self.endnotes.items():
             notes_section.append(f"[^e{eid}]: {etext}")
+        for cid, ctext in self.comments.items():
+            notes_section.append(f"[^c{cid}]: {ctext}")
         if notes_section:
             blocks.append("\n".join(notes_section))
 

@@ -14,7 +14,7 @@ from .pdf2md import pdf_to_markdown
 from .pptx2md import pptx_to_markdown
 from .xlsx2md import xlsx_to_markdown
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 __all__ = [
     "__version__",

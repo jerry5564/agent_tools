@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-tools"
-version = "0.2.0"
+version = "0.2.1"
 description = "Zero-dependency, pure-Python document-to-Markdown converters (PDF, DOCX, DOC, XLSX, PPTX) built for commercial AI agents."
 readme = "README.md"
 license = {text = "MIT"}

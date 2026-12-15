@@ -541,6 +541,13 @@ def _detect_table_block(lines: list[VisualLine], start_idx: int) -> tuple[str | 
             cols[best_col] = smart_join_text(cols[best_col], txt) if cols[best_col] else txt
         grid.append(cols)
 
+    # Reject fragmented non-table layouts (e.g. academic author grids with superscript asterisks)
+    if len(anchors) >= 8:
+        total_cells = len(grid) * len(anchors)
+        non_empty = sum(1 for row in grid for c in row if c.strip())
+        if total_cells > 0 and (non_empty / total_cells) < 0.35:
+            return None, start_idx
+
     return format_markdown_table(grid), idx
 
 
@@ -627,8 +634,10 @@ def render_pages_to_markdown(
                     heading_level = 1
                 elif ratio >= 1.35:
                     heading_level = 2
-                elif ratio >= 1.16 or (ln.is_bold and ratio >= 1.06 and len(ln.text) <= 70):
-                    heading_level = 3
+                elif ratio >= 1.22 or (ln.is_bold and ratio >= 1.06 and len(ln.text) <= 70):
+                    # Avoid promoting mid-sentence wrapped lines to H3
+                    if not re.search(r"(?:,|;|\b(?:to|or|and|of|in|the|for|with|that|as))$", ln.text, re.I):
+                        heading_level = 3
 
             if heading_level > 0:
                 flush_para()

@@ -299,6 +299,10 @@ class _PptxContext:
                     blip = child.find(f".//{A}blip")
                     if blip is not None:
                         rid = blip.attrib.get(f"{R}embed") or blip.attrib.get(f"{R}link")
+                        if not rid:
+                            svg_blip = blip.find(".//{http://schemas.microsoft.com/office/drawing/2016/SVG/main}svgBlip")
+                            if svg_blip is not None:
+                                rid = svg_blip.attrib.get(f"{R}embed") or svg_blip.attrib.get(f"{R}link")
                         if rid and rid in rels:
                             img_path = rels[rid][0]
                             cnv = child.find(f".//{P}cNvPr")

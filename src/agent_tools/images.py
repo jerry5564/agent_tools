@@ -68,6 +68,9 @@ def guess_image_ext_and_mime(data: bytes) -> tuple[str, str]:
         return ".jp2", "image/jp2"
     if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
         return ".webp", "image/webp"
+    head_l = data[:256].lstrip().lower()
+    if head_l.startswith(b"<svg") or (head_l.startswith(b"<?xml") and b"<svg" in data[:1024].lower()):
+        return ".svg", "image/svg+xml"
     return ".bin", "application/octet-stream"
 
 
