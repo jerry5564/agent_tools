@@ -455,5 +455,24 @@ class TestAgentTools(unittest.TestCase):
         self.assertEqual(res.markdown.count("Annual Report"), 1)
 
 
+
+    def test_pdf_vector_grid_table(self) -> None:
+        # 2x3 bordered vector grid table with multi-line wrapped cell in row 2
+        content = (
+            b"50 700 m 450 700 l 50 660 m 450 660 l 50 600 m 450 600 l "
+            b"50 600 m 50 700 l 180 600 m 180 700 l 320 600 m 320 700 l 450 600 m 450 700 l S\n"
+            b"BT /F1 10 Tf 56 675 Td (Dim) Tj ET\n"
+            b"BT /F1 10 Tf 186 675 Td (Plan A) Tj ET\n"
+            b"BT /F1 10 Tf 326 675 Td (Plan B) Tj ET\n"
+            b"BT /F1 10 Tf 56 635 Td (License) Tj ET\n"
+            b"BT /F1 10 Tf 186 640 Td (MIT zero) Tj ET\n"
+            b"BT /F1 10 Tf 186 622 Td (dependency) Tj ET\n"
+            b"BT /F1 10 Tf 326 635 Td (GPL viral) Tj ET\n"
+        )
+        res = pdf_to_markdown(_build_pdf_with_stream(content))
+        self.assertIn("| Dim | Plan A | Plan B |", res.markdown)
+        self.assertIn("| License | MIT zero dependency | GPL viral |", res.markdown)
+
+
 if __name__ == "__main__":
     unittest.main()

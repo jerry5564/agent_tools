@@ -105,6 +105,17 @@ class ImageAnchor:
 
 
 @dataclass
+class TableAnchor:
+    y: float
+    x: float
+    markdown: str
+
+
+def _apply_ctm(x: float, y: float, ctm: Matrix) -> tuple[float, float]:
+    return (ctm[0] * x + ctm[2] * y + ctm[4], ctm[1] * x + ctm[3] * y + ctm[5])
+
+
+@dataclass
 class VisualLine:
     y: float
     x: float
@@ -254,6 +265,7 @@ def extract_page_elements(
     strip_watermarks: bool = True,
     watermark_counter: list[int] | None = None,
     unmapped_cid_orderings: set[str] | None = None,
+    vector_lines_out: tuple[list[tuple[float, float, float]], list[tuple[float, float, float]]] | None = None,
 ) -> tuple[list[TextSpan], list[ImageAnchor], int]:
     """Extract positioned TextSpans, ImageAnchors, and raw image count from a single PDF page."""
     resources = page_dict.get("_inherited_resources") or {}
@@ -293,6 +305,20 @@ def extract_page_elements(
         ctm: Matrix = initial_ctm
         ctm_stack: list[Matrix] = []
         mc_skip_stack: list[bool] = []
+        path_h: list[tuple[float, float, float]] = []  # (y, x0, x1)
+        path_v: list[tuple[float, float, float]] = []  # (x, y0, y1)
+        fill_h: list[tuple[float, float, float]] = []
+        fill_v: list[tuple[float, float, float]] = []
+        cur_pt: tuple[float, float] | None = None
+        sub_start: tuple[float, float] | None = None
+
+        def _add_seg(p0: tuple[float, float], p1: tuple[float, float]) -> None:
+            if abs(p0[1] - p1[1]) <= 1.5 and abs(p1[0] - p0[0]) >= 15.0:
+                y_m = (p0[1] + p1[1]) * 0.5
+                path_h.append((y_m, min(p0[0], p1[0]), max(p0[0], p1[0])))
+            elif abs(p0[0] - p1[0]) <= 1.5 and abs(p1[1] - p0[1]) >= 10.0:
+                x_m = (p0[0] + p1[0]) * 0.5
+                path_v.append((x_m, min(p0[1], p1[1]), max(p0[1], p1[1])))
 
         in_text = False
         tm: Matrix = _IDENTITY
@@ -442,6 +468,76 @@ def extract_page_elements(
                                 extra_shift += shift
                     if buf_parts:
                         emit_decoded("".join(buf_parts), extra_shift, raw_bytes=bytes(raw_buf))
+            elif op == "m" and len(operands) >= 2 and vector_lines_out is not None:
+                if isinstance(operands[-2], (int, float)) and isinstance(operands[-1], (int, float)):
+                    cur_pt = _apply_ctm(float(operands[-2]), float(operands[-1]), ctm)
+                    sub_start = cur_pt
+            elif op == "l" and len(operands) >= 2 and vector_lines_out is not None:
+                if cur_pt is not None and isinstance(operands[-2], (int, float)) and isinstance(operands[-1], (int, float)):
+                    nxt_pt = _apply_ctm(float(operands[-2]), float(operands[-1]), ctm)
+                    _add_seg(cur_pt, nxt_pt)
+                    cur_pt = nxt_pt
+            elif op == "h" and vector_lines_out is not None:
+                if cur_pt is not None and sub_start is not None:
+                    _add_seg(cur_pt, sub_start)
+                    cur_pt = sub_start
+            elif op == "re" and len(operands) >= 4 and vector_lines_out is not None:
+                rnums = [float(v) for v in operands[-4:] if isinstance(v, (int, float))]
+                if len(rnums) == 4:
+                    rx, ry, rw, rh = rnums
+                    p00 = _apply_ctm(rx, ry, ctm)
+                    p10 = _apply_ctm(rx + rw, ry, ctm)
+                    p11 = _apply_ctm(rx + rw, ry + rh, ctm)
+                    p01 = _apply_ctm(rx, ry + rh, ctm)
+                    xs_r = (p00[0], p10[0], p11[0], p01[0])
+                    ys_r = (p00[1], p10[1], p11[1], p01[1])
+                    x0, x1 = min(xs_r), max(xs_r)
+                    y0, y1 = min(ys_r), max(ys_r)
+                    dx, dy = x1 - x0, y1 - y0
+                    if dy <= 4.0 and dx >= 15.0:
+                        seg = ((y0 + y1) * 0.5, x0, x1)
+                        path_h.append(seg)
+                        fill_h.append(seg)
+                    elif dx <= 4.0 and dy >= 10.0:
+                        seg = ((x0 + x1) * 0.5, y0, y1)
+                        path_v.append(seg)
+                        fill_v.append(seg)
+                    elif dx >= 15.0 and dy >= 10.0:
+                        path_h.append((y0, x0, x1))
+                        path_h.append((y1, x0, x1))
+                        path_v.append((x0, y0, y1))
+                        path_v.append((x1, y0, y1))
+            elif op in ("S", "s", "B", "B*", "b", "b*") and vector_lines_out is not None:
+                if op in ("s", "b", "b*") and cur_pt is not None and sub_start is not None:
+                    _add_seg(cur_pt, sub_start)
+                if path_h:
+                    vector_lines_out[0].extend(path_h)
+                if path_v:
+                    vector_lines_out[1].extend(path_v)
+                path_h.clear()
+                path_v.clear()
+                fill_h.clear()
+                fill_v.clear()
+                cur_pt = None
+                sub_start = None
+            elif op in ("f", "F", "f*") and vector_lines_out is not None:
+                if fill_h:
+                    vector_lines_out[0].extend(fill_h)
+                if fill_v:
+                    vector_lines_out[1].extend(fill_v)
+                path_h.clear()
+                path_v.clear()
+                fill_h.clear()
+                fill_v.clear()
+                cur_pt = None
+                sub_start = None
+            elif op == "n" and vector_lines_out is not None:
+                path_h.clear()
+                path_v.clear()
+                fill_h.clear()
+                fill_v.clear()
+                cur_pt = None
+                sub_start = None
             elif op == "Do" and operands:
                 xname = operands[-1]
                 key = xname.value if isinstance(xname, PdfName) else str(xname)
@@ -577,6 +673,183 @@ def filter_watermark_spans(
         filtered_pages.append(kept)
 
     return filtered_pages, stripped_total
+
+
+def _merge_1d_segments(
+    segs: list[tuple[float, float, float]],
+    pos_tol: float = 2.5,
+    gap_tol: float = 4.0,
+) -> list[tuple[float, float, float]]:
+    """Cluster collinear segments within pos_tol and merge overlapping/touching intervals."""
+    if not segs:
+        return []
+    ordered = sorted(segs, key=lambda t: t[0])
+    groups: list[list[tuple[float, float, float]]] = [[ordered[0]]]
+    for s in ordered[1:]:
+        if abs(s[0] - groups[-1][0][0]) <= pos_tol:
+            groups[-1].append(s)
+        else:
+            groups.append([s])
+
+    merged: list[tuple[float, float, float]] = []
+    for grp in groups:
+        pos = sum(t[0] for t in grp) / len(grp)
+        ivals = sorted((t[1], t[2]) for t in grp)
+        cur_a, cur_b = ivals[0]
+        for a, b in ivals[1:]:
+            if a <= cur_b + gap_tol:
+                cur_b = max(cur_b, b)
+            else:
+                merged.append((pos, cur_a, cur_b))
+                cur_a, cur_b = a, b
+        merged.append((pos, cur_a, cur_b))
+    return merged
+
+
+def extract_vector_grid_tables(
+    spans: list[TextSpan],
+    h_lines: list[tuple[float, float, float]],
+    v_lines: list[tuple[float, float, float]],
+) -> tuple[list[TextSpan], list[TableAnchor]]:
+    """Extract bordered PDF tables directly from vector grid lines before prose layout analysis.
+
+    Returns (remaining_non_table_spans, extracted_table_anchors).
+    Handles arbitrary multi-line wrapped CJK/EN cells without ever splitting tables into columns.
+    """
+    if not spans or len(h_lines) < 3 or len(v_lines) < 3:
+        return spans, []
+
+    mh = _merge_1d_segments(h_lines)
+    mv = _merge_1d_segments(v_lines)
+    if len(mh) < 3 or len(mv) < 3:
+        return spans, []
+
+    # Build bipartite intersection graph between merged H-segments and V-segments
+    tol = 3.5
+    h_adj: list[list[int]] = [[] for _ in range(len(mh))]
+    v_adj: list[list[int]] = [[] for _ in range(len(mv))]
+    for hi, (hy, hx0, hx1) in enumerate(mh):
+        for vi, (vx, vy0, vy1) in enumerate(mv):
+            if (hx0 - tol) <= vx <= (hx1 + tol) and (vy0 - tol) <= hy <= (vy1 + tol):
+                h_adj[hi].append(vi)
+                v_adj[vi].append(hi)
+
+    visited_h = [False] * len(mh)
+    visited_v = [False] * len(mv)
+    tables: list[TableAnchor] = []
+    consumed_span_ids: set[int] = set()
+
+    for start_h in range(len(mh)):
+        if visited_h[start_h] or not h_adj[start_h]:
+            continue
+        comp_h: list[int] = []
+        comp_v: list[int] = []
+        qh = [start_h]
+        visited_h[start_h] = True
+        while qh:
+            hi = qh.pop()
+            comp_h.append(hi)
+            for vi in h_adj[hi]:
+                if not visited_v[vi]:
+                    visited_v[vi] = True
+                    comp_v.append(vi)
+                    for nhi in v_adj[vi]:
+                        if not visited_h[nhi]:
+                            visited_h[nhi] = True
+                            qh.append(nhi)
+
+        # Deduplicate distinct grid Ys (top-to-bottom) and Xs (left-to-right)
+        raw_ys = sorted({round(mh[i][0], 1) for i in comp_h}, reverse=True)
+        raw_xs = sorted({round(mv[i][0], 1) for i in comp_v})
+        ys: list[float] = []
+        for y in raw_ys:
+            if not ys or abs(y - ys[-1]) >= 8.0:
+                ys.append(y)
+        xs: list[float] = []
+        for x in raw_xs:
+            if not xs or abs(x - xs[-1]) >= 12.0:
+                xs.append(x)
+
+        if len(ys) < 3 or len(xs) < 3 or len(xs) > 25:
+            continue
+
+        x_min, x_max = xs[0], xs[-1]
+        y_bot, y_top = ys[-1], ys[0]
+        if (x_max - x_min) < 80.0 or (y_top - y_bot) < 20.0:
+            continue
+
+        # Collect spans inside this table's bounding box
+        in_table: list[tuple[int, TextSpan]] = []
+        for s_idx, sp in enumerate(spans):
+            if s_idx in consumed_span_ids or not sp.text.strip():
+                continue
+            ref_x = sp.x + min(sp.font_size * 0.4, max(0.0, (sp.end_x - sp.x) * 0.25))
+            ref_y = sp.y + sp.font_size * 0.25
+            if (x_min - 3.0) <= ref_x <= (x_max + 3.0) and (y_bot - 3.0) <= ref_y <= (y_top + 3.0):
+                in_table.append((s_idx, sp))
+
+        if len(in_table) < 4:
+            continue
+
+        n_rows = len(ys) - 1
+        n_cols = len(xs) - 1
+        cell_spans: list[list[list[TextSpan]]] = [[[] for _ in range(n_cols)] for _ in range(n_rows)]
+        assigned_ids: list[int] = []
+
+        for s_idx, sp in in_table:
+            ref_x = sp.x + min(sp.font_size * 0.4, max(0.0, (sp.end_x - sp.x) * 0.25))
+            ref_y = sp.y + sp.font_size * 0.25
+            r_hit = -1
+            for r in range(n_rows):
+                if (ys[r + 1] - 2.5) <= ref_y <= (ys[r] + 2.5):
+                    r_hit = r
+                    break
+            c_hit = -1
+            for c in range(n_cols):
+                if (xs[c] - 2.5) <= ref_x <= (xs[c + 1] + 2.5):
+                    c_hit = c
+                    break
+            if r_hit >= 0 and c_hit >= 0:
+                cell_spans[r_hit][c_hit].append(sp)
+                assigned_ids.append(s_idx)
+
+        grid: list[list[str]] = []
+        non_empty_cells = 0
+        for r in range(n_rows):
+            row_strs: list[str] = []
+            for c in range(n_cols):
+                csp = cell_spans[r][c]
+                if not csp:
+                    row_strs.append("")
+                    continue
+                vlines = _group_span_subset(csp, col_id=0)
+                merged_cell = ""
+                for vl in vlines:
+                    merged_cell = smart_join_text(merged_cell, vl.text)
+                merged_cell = merged_cell.strip()
+                if merged_cell:
+                    non_empty_cells += 1
+                row_strs.append(merged_cell)
+            if any(row_strs):
+                grid.append(row_strs)
+
+        if len(grid) < 2 or non_empty_cells < 3:
+            continue
+
+        # Trim completely empty columns
+        used_cols = [c for c in range(n_cols) if any(row[c] for row in grid)]
+        if len(used_cols) < 2:
+            continue
+        trimmed = [[row[c] for c in used_cols] for row in grid]
+        tbl_md = format_markdown_table(trimmed)
+        if tbl_md:
+            tables.append(TableAnchor(y=y_top, x=x_min, markdown=tbl_md))
+            consumed_span_ids.update(assigned_ids)
+
+    if not tables:
+        return spans, []
+    remaining = [sp for idx, sp in enumerate(spans) if idx not in consumed_span_ids]
+    return remaining, tables
 
 
 def extract_page_spans(
@@ -861,6 +1134,7 @@ def render_pages_to_markdown(
     pages_lines: list[list[VisualLine]],
     *,
     pages_images: list[list[ImageAnchor]] | None = None,
+    pages_tables: list[list[TableAnchor]] | None = None,
     include_page_breaks: bool = False,
     strip_headers_footers: bool = True,
     preserve_tables: bool = True,
@@ -976,16 +1250,22 @@ def render_pages_to_markdown(
 
         flush_para()
 
-        # Interleave extracted images without breaking multi-column reading order
+        # Interleave extracted vector tables and images without breaking multi-column reading order
         p_imgs = pages_images[p_idx] if pages_images and p_idx < len(pages_images) else []
+        p_tbls = pages_tables[p_idx] if pages_tables and p_idx < len(pages_tables) else []
         has_multi_col = any(ln.col_id in (1, 2) for ln in plines)
         if not has_multi_col:
+            for tbl in p_tbls:
+                positioned_blocks.append((tbl.y, tbl.markdown))
             for img in p_imgs:
                 positioned_blocks.append((img.y, img.markdown))
             positioned_blocks.sort(key=lambda pair: -pair[0])
             blocks = [blk for _, blk in positioned_blocks if blk]
         else:
             blocks = [blk for _, blk in positioned_blocks if blk]
+            for tbl in sorted(p_tbls, key=lambda tb: -tb.y):
+                if tbl.markdown:
+                    blocks.append(tbl.markdown)
             for img in sorted(p_imgs, key=lambda im: -im.y):
                 if img.markdown:
                     blocks.append(img.markdown)
