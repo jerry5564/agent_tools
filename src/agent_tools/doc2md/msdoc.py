@@ -1,4 +1,4 @@
-"""Pure-Python MS-DOC (Word 97-2003 binary) + RTF + HTML fallback parser."""
+"""Pure-Python MS-DOC (Word 97-2003 binary) + RTF + HTML fallback parser with image extraction."""
 
 from __future__ import annotations
 
@@ -8,12 +8,17 @@ import struct
 from html.parser import HTMLParser
 from typing import Any
 
-from ..common import format_markdown_table
+from ..common import ConvertOptions, format_markdown_table
+from ..images import ImageCollector, carve_images_from_binary
 from .cfb import CompoundFile
 
 
-def parse_msdoc_binary(raw: bytes) -> tuple[str, dict[str, Any], list[str]]:
-    """Parse a Word 97-2003 (.doc) OLE2 binary file into structured Markdown."""
+def parse_msdoc_binary(
+    raw: bytes,
+    options: ConvertOptions | None = None,
+) -> tuple[str, dict[str, Any], list[str], list[str]]:
+    """Parse a Word 97-2003 (.doc) OLE2 binary file into structured Markdown + extracted images."""
+    opts = options or ConvertOptions()
     warnings: list[str] = []
     meta: dict[str, Any] = {}
 
@@ -46,38 +51,41 @@ def parse_msdoc_binary(raw: bytes) -> tuple[str, dict[str, Any], list[str]]:
             raise ValueError(f"Missing table stream ({table_name}) in .doc file.")
 
     table_stm = cfb.read_stream(table_name)
-
-    # FibRgLw97 starts at 0x0040; ccpText is at offset 0x004C
     ccp_text = struct.unpack_from("<I", word_doc, 0x004C)[0]
     meta["n_fib"] = n_fib
     meta["table_stream"] = table_name
 
-    # FibRgFcLcb97: fcClx at 0x01A2, lcbClx at 0x01A6
     fc_clx = struct.unpack_from("<I", word_doc, 0x01A2)[0]
     lcb_clx = struct.unpack_from("<I", word_doc, 0x01A6)[0]
-
     if fc_clx + lcb_clx > len(table_stm) or lcb_clx == 0:
         raise ValueError("Invalid Clx offset/length in Word FIB.")
 
     clx = table_stm[fc_clx : fc_clx + lcb_clx]
     full_text = _extract_text_from_clx(word_doc, clx)
-
-    # Main document body is the first ccp_text characters
     main_text = full_text[:ccp_text] if ccp_text > 0 else full_text
 
-    # Optional: extract paragraph outline levels from PlcfbtePapx if readable
-    papx_heading_cps = _extract_heading_offsets_best_effort(word_doc, table_stm)
+    # Extract embedded PNG/JPEG images from Data / WordDocument / Pictures streams
+    collector = ImageCollector(opts, prefix="doc_img")
+    carved: list[tuple[bytes, str, str]] = []
+    for stm_name in ("Data", "Pictures", "WordDocument"):
+        if cfb.has_stream(stm_name):
+            stm_bytes = cfb.read_stream(stm_name)
+            carved.extend(carve_images_from_binary(stm_bytes))
 
-    md = _word_text_to_markdown(main_text, papx_heading_cps)
-    return md, meta, warnings
+    image_mds: list[str] = []
+    for img_bytes, ext, mime in carved:
+        md_ref = collector.add_image(img_bytes, ext=ext, mime=mime)
+        if md_ref and md_ref not in image_mds:
+            image_mds.append(md_ref)
+
+    md = _word_text_to_markdown(main_text, image_mds)
+    return md, meta, warnings, collector.saved_paths
 
 
 def _extract_text_from_clx(word_doc: bytes, clx: bytes) -> str:
-    """Decode the MS-DOC Piece Table (PlcPcd inside Clx) into a Unicode string."""
     pos = 0
     n = len(clx)
 
-    # Skip zero or more Prc structures (clxt == 0x01)
     while pos < n and clx[pos] == 0x01:
         if pos + 3 > n:
             break
@@ -92,7 +100,6 @@ def _extract_text_from_clx(word_doc: bytes, clx: bytes) -> str:
     if len(plc_pcd) < 16:
         return ""
 
-    # PlcPcd has (k+1) 4-byte CPs followed by k 8-byte PCDs: 4*(k+1) + 8*k = lcb => k = (lcb - 4) // 12
     num_pieces = (len(plc_pcd) - 4) // 12
     if num_pieces <= 0:
         return ""
@@ -122,65 +129,14 @@ def _extract_text_from_clx(word_doc: bytes, clx: bytes) -> str:
     return "".join(pieces)
 
 
-def _extract_heading_offsets_best_effort(word_doc: bytes, table_stm: bytes) -> dict[int, int]:
-    """Best-effort extraction of built-in Heading 1..6 style IDs (istd 1..6) from Papx FKP pages.
-
-    Returns a mapping of WordDocument byte offset -> heading level (1..6).
-    """
-    # FibRgFcLcb97: fcPlcfBtePapx at 0x0102, lcbPlcfBtePapx at 0x0106
-    if len(word_doc) < 0x010A:
-        return {}
-    fc_papx = struct.unpack_from("<I", word_doc, 0x0102)[0]
-    lcb_papx = struct.unpack_from("<I", word_doc, 0x0106)[0]
-    if lcb_papx < 8 or fc_papx + lcb_papx > len(table_stm):
-        return {}
-
-    plc = table_stm[fc_papx : fc_papx + lcb_papx]
-    # PlcfbtePapx: (n+1) 4-byte FCs + n 4-byte PnBtePapx => 8*n + 4 = lcb
-    n = (len(plc) - 4) // 8
-    if n <= 0:
-        return {}
-
-    headings: dict[int, int] = {}
-    pn_base = (n + 1) * 4
-    for i in range(n):
-        pn = struct.unpack_from("<I", plc, pn_base + i * 4)[0] & 0x003FFFFF
-        page_off = pn * 512
-        if page_off + 512 > len(word_doc):
-            continue
-        fkp = word_doc[page_off : page_off + 512]
-        crun = fkp[511]
-        if crun == 0 or (crun + 1) * 4 + crun * 13 > 511:
-            continue
-        rgfc = struct.unpack_from(f"<{crun + 1}I", fkp, 0)
-        bx_base = (crun + 1) * 4
-        for r in range(crun):
-            b_offset = fkp[bx_base + r * 13]
-            if b_offset == 0:
-                continue
-            papx_off = b_offset * 2
-            if papx_off + 4 >= 512:
-                continue
-            cb = fkp[papx_off]
-            if cb == 0:
-                istd = struct.unpack_from("<H", fkp, papx_off + 2)[0]
-            else:
-                istd = struct.unpack_from("<H", fkp, papx_off + 1)[0]
-            # Built-in Word Heading 1..6 always have istd == 1..6
-            if 1 <= istd <= 6:
-                headings[rgfc[r]] = istd
-    return headings
-
-
-def _resolve_word_fields(text: str) -> str:
-    """Resolve Word inline fields: \\x13 <instruction> \\x14 <display> \\x15."""
+def _resolve_word_fields(text: str, image_queue: list[str]) -> str:
+    """Resolve Word inline fields and substitute inline image anchors (\\x01 / \\x08)."""
     out: list[str] = []
     i = 0
     n = len(text)
     while i < n:
         ch = text[i]
         if ch == "\x13":
-            # Find matching \x15 handling nested fields
             depth = 1
             sep_idx = -1
             j = i + 1
@@ -196,14 +152,18 @@ def _resolve_word_fields(text: str) -> str:
                 j += 1
             if sep_idx != -1 and j < n:
                 instr = text[i + 1 : sep_idx].strip()
-                display = _resolve_word_fields(text[sep_idx + 1 : j]).strip()
+                display = _resolve_word_fields(text[sep_idx + 1 : j], image_queue).strip()
                 m = re.search(r'HYPERLINK\s+"([^"]+)"', instr, re.I)
                 if m and display:
                     out.append(f"[{display}]({m.group(1)})")
                 elif display:
                     out.append(display)
             i = j + 1
-        elif ch in ("\x14", "\x15", "\x01", "\x08", "\x05"):
+        elif ch in ("\x01", "\x08"):
+            if image_queue:
+                out.append(f"\r{image_queue.pop(0)}\r")
+            i += 1
+        elif ch in ("\x14", "\x15", "\x05"):
             i += 1
         else:
             out.append(ch)
@@ -216,12 +176,11 @@ _ORDERED_PREFIX_RE = re.compile(r"^(\d+)[.)、]\s+(.*)$")
 _CN_HEADING_RE = re.compile(r"^(?:第[一二三四五六七八九十百0-9]+[章节部分篇]|[一二三四五六七八九十]+、)\s*.+$")
 
 
-def _word_text_to_markdown(raw_text: str, _papx_headings: dict[int, int]) -> str:
-    """Convert raw MS-DOC body text with control characters into clean Markdown."""
-    cleaned = _resolve_word_fields(raw_text)
+def _word_text_to_markdown(raw_text: str, image_mds: list[str]) -> str:
+    remaining_images = list(image_mds)
+    cleaned = _resolve_word_fields(raw_text, remaining_images)
     cleaned = cleaned.replace("\x0b", "\n").replace("\x0c", "\n")
 
-    # Split into paragraphs by \r (0x0D), while recognizing table cells/rows marked by \x07
     blocks: list[str] = []
     table_rows: list[list[str]] = []
     current_row: list[str] = []
@@ -241,7 +200,6 @@ def _word_text_to_markdown(raw_text: str, _papx_headings: dict[int, int]) -> str
                 blocks.append(tbl_md)
             table_rows = []
 
-    # Process token stream by splitting on \r and \x07 while preserving separators
     tokens = re.split(r"([\r\x07])", cleaned)
     buf = ""
     i = 0
@@ -251,7 +209,6 @@ def _word_text_to_markdown(raw_text: str, _papx_headings: dict[int, int]) -> str
             cell_txt = buf.strip()
             buf = ""
             if not cell_txt and not current_cell_parts and current_row:
-                # Double \x07 marks end of a table row
                 table_rows.append(current_row)
                 current_row = []
             else:
@@ -263,8 +220,6 @@ def _word_text_to_markdown(raw_text: str, _papx_headings: dict[int, int]) -> str
             para = buf.strip()
             buf = ""
             if current_row or table_rows or current_cell_parts:
-                # Inside a table cell (multi-paragraph cell) or right after a table?
-                # Peek ahead: if next separator is \x07, this is a multi-paragraph cell
                 nxt_sep = tokens[i + 2] if i + 2 < len(tokens) else ""
                 if nxt_sep == "\x07":
                     if para:
@@ -286,10 +241,16 @@ def _word_text_to_markdown(raw_text: str, _papx_headings: dict[int, int]) -> str
     else:
         flush_table()
 
+    # Append any floating/unanchored images that were not matched to \x01/\x08 markers
+    for img_md in remaining_images:
+        blocks.append(img_md)
+
     return "\n\n".join(b for b in blocks if b)
 
 
 def _format_doc_paragraph(para: str) -> str:
+    if para.startswith("![") and "](" in para:
+        return para
     bm = _BULLET_PREFIX_RE.match(para)
     if bm:
         return f"- {bm.group(1).strip()}"
@@ -302,7 +263,7 @@ def _format_doc_paragraph(para: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# RTF fallback (many enterprise .doc files are actually RTF saved as .doc)
+# RTF fallback (with \pict embedded PNG/JPEG extraction)
 # ---------------------------------------------------------------------------
 
 _RTF_DESTINATIONS_TO_SKIP = frozenset(
@@ -311,7 +272,6 @@ _RTF_DESTINATIONS_TO_SKIP = frozenset(
         "colortbl",
         "stylesheet",
         "info",
-        "pict",
         "object",
         "header",
         "footer",
@@ -333,13 +293,21 @@ _RTF_DESTINATIONS_TO_SKIP = frozenset(
 )
 
 
-def parse_rtf_to_markdown(raw: bytes) -> tuple[str, dict[str, Any], list[str]]:
-    """Pure-Python RTF parser for RTF documents saved with a .doc extension."""
+def parse_rtf_to_markdown(
+    raw: bytes,
+    options: ConvertOptions | None = None,
+) -> tuple[str, dict[str, Any], list[str], list[str]]:
+    """Pure-Python RTF parser with embedded \\pict PNG/JPEG extraction."""
+    opts = options or ConvertOptions()
+    collector = ImageCollector(opts, prefix="rtf_img")
     text = raw.decode("latin1", errors="replace")
     out: list[str] = []
-    stack: list[tuple[int, bool]] = []  # (uc_skip, ignorable)
+    stack: list[tuple[int, bool, bool, str | None]] = []
     uc_skip = 1
     ignorable = False
+    in_pict = False
+    pict_fmt: str | None = None
+    pict_hex: list[str] = []
 
     i = 0
     n = len(text)
@@ -347,7 +315,6 @@ def parse_rtf_to_markdown(raw: bytes) -> tuple[str, dict[str, Any], list[str]]:
 
     def flush_hex() -> None:
         if hex_buf:
-            # Try GB18030 for CJK RTF first if high bytes present, else cp1252
             try:
                 out.append(hex_buf.decode("gb18030"))
             except UnicodeDecodeError:
@@ -358,12 +325,25 @@ def parse_rtf_to_markdown(raw: bytes) -> tuple[str, dict[str, Any], list[str]]:
         ch = text[i]
         if ch == "{":
             flush_hex()
-            stack.append((uc_skip, ignorable))
+            stack.append((uc_skip, ignorable, in_pict, pict_fmt))
             i += 1
         elif ch == "}":
             flush_hex()
+            if in_pict and pict_hex:
+                hstr = "".join(pict_hex)
+                if len(hstr) >= 16:
+                    if len(hstr) % 2 == 1:
+                        hstr = hstr[:-1]
+                    try:
+                        img_bytes = bytes.fromhex(hstr)
+                        md_ref = collector.add_image(img_bytes)
+                        if md_ref:
+                            out.append(f"\n\n{md_ref}\n\n")
+                    except ValueError:
+                        pass
+                pict_hex.clear()
             if stack:
-                uc_skip, ignorable = stack.pop()
+                uc_skip, ignorable, in_pict, pict_fmt = stack.pop()
             i += 1
         elif ch == "\\":
             i += 1
@@ -372,7 +352,7 @@ def parse_rtf_to_markdown(raw: bytes) -> tuple[str, dict[str, Any], list[str]]:
             nxt = text[i]
             if nxt in ("\\", "{", "}"):
                 flush_hex()
-                if not ignorable:
+                if not ignorable and not in_pict:
                     out.append(nxt)
                 i += 1
             elif nxt == "*":
@@ -383,7 +363,7 @@ def parse_rtf_to_markdown(raw: bytes) -> tuple[str, dict[str, Any], list[str]]:
                     hx = text[i + 1 : i + 3]
                     try:
                         val = int(hx, 16)
-                        if not ignorable:
+                        if not ignorable and not in_pict:
                             hex_buf.append(val)
                     except ValueError:
                         pass
@@ -392,12 +372,12 @@ def parse_rtf_to_markdown(raw: bytes) -> tuple[str, dict[str, Any], list[str]]:
                     i += 1
             elif nxt in ("\r", "\n"):
                 flush_hex()
-                if not ignorable:
+                if not ignorable and not in_pict:
                     out.append("\n\n")
                 i += 1
             elif nxt == "~":
                 flush_hex()
-                if not ignorable:
+                if not ignorable and not in_pict:
                     out.append(" ")
                 i += 1
             elif nxt.isalpha():
@@ -416,15 +396,21 @@ def parse_rtf_to_markdown(raw: bytes) -> tuple[str, dict[str, Any], list[str]]:
                 if i < n and text[i] == " ":
                     i += 1
 
-                if word in _RTF_DESTINATIONS_TO_SKIP:
+                if word == "pict":
+                    in_pict = True
+                    ignorable = False
+                    pict_fmt = None
+                    pict_hex.clear()
+                elif in_pict and word in ("pngblip", "jpegblip"):
+                    pict_fmt = word
+                elif word in _RTF_DESTINATIONS_TO_SKIP:
                     ignorable = True
                 elif word == "uc" and param is not None:
                     uc_skip = max(0, param)
                 elif word == "u" and param is not None:
-                    if not ignorable:
+                    if not ignorable and not in_pict:
                         codepoint = param if param >= 0 else param + 65536
                         out.append(chr(codepoint))
-                    # Skip uc_skip fallback chars
                     skipped = 0
                     while skipped < uc_skip and i < n:
                         if text[i] == "\\" and i + 1 < n and text[i + 1] == "'":
@@ -432,7 +418,7 @@ def parse_rtf_to_markdown(raw: bytes) -> tuple[str, dict[str, Any], list[str]]:
                         else:
                             i += 1
                         skipped += 1
-                elif not ignorable:
+                elif not ignorable and not in_pict:
                     if word in ("par", "line"):
                         out.append("\n\n" if word == "par" else "\n")
                     elif word == "tab":
@@ -446,18 +432,27 @@ def parse_rtf_to_markdown(raw: bytes) -> tuple[str, dict[str, Any], list[str]]:
         elif ch in ("\r", "\n"):
             i += 1
         else:
-            flush_hex()
-            if not ignorable:
-                out.append(ch)
+            if in_pict:
+                if pict_fmt in ("pngblip", "jpegblip") and ch in "0123456789abcdefABCDEF":
+                    pict_hex.append(ch)
+            else:
+                flush_hex()
+                if not ignorable:
+                    out.append(ch)
             i += 1
 
     flush_hex()
     md = "".join(out)
-    return md, {"detected_container": "rtf"}, ["Input .doc file is actually RTF format; parsed with built-in RTF engine."]
+    return (
+        md,
+        {"detected_container": "rtf"},
+        ["Input .doc file is actually RTF format; parsed with built-in RTF engine."],
+        collector.saved_paths,
+    )
 
 
 # ---------------------------------------------------------------------------
-# HTML fallback (Word/WPS often exports HTML with a .doc extension)
+# HTML fallback
 # ---------------------------------------------------------------------------
 
 class _SimpleHtmlToMd(HTMLParser):
@@ -479,8 +474,14 @@ class _SimpleHtmlToMd(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         t = tag.lower()
+        attr_map = dict(attrs)
         if t in ("style", "script", "head"):
             self._skip += 1
+        elif t == "img":
+            src = (attr_map.get("src") or "").strip()
+            alt = (attr_map.get("alt") or "image").strip()
+            if src:
+                self._buf.append(f"![{alt}]({src})")
         elif t == "table":
             self._flush_buf()
             self._in_table = True
@@ -524,8 +525,7 @@ class _SimpleHtmlToMd(HTMLParser):
             self._buf.append(html.unescape(data))
 
 
-def parse_html_doc_to_markdown(raw: bytes) -> tuple[str, dict[str, Any], list[str]]:
-    """Parse HTML-disguised .doc files."""
+def parse_html_doc_to_markdown(raw: bytes) -> tuple[str, dict[str, Any], list[str], list[str]]:
     for enc in ("utf-8", "gb18030", "latin1"):
         try:
             text = raw.decode(enc)
@@ -542,4 +542,5 @@ def parse_html_doc_to_markdown(raw: bytes) -> tuple[str, dict[str, Any], list[st
         "\n\n".join(parser.blocks),
         {"detected_container": "html"},
         ["Input .doc file is actually HTML format; parsed with built-in HTML fallback."],
+        [],
     )

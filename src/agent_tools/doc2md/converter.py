@@ -17,12 +17,10 @@ def doc_to_markdown(
     """Convert a legacy .doc file (OLE2 binary, RTF, HTML, or misnamed DOCX) to Markdown."""
     opts = options or ConvertOptions()
     raw, src_path = read_input_bytes(source)
-
     head = raw[:512].lstrip()
 
-    # 1. Real OLE2 Compound Binary (.doc)
     if raw.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
-        md, meta, warnings = parse_msdoc_binary(raw)
+        md, meta, warnings, images = parse_msdoc_binary(raw, options=opts)
         if opts.normalize_whitespace:
             md = clean_markdown(md)
         return ConvertResult(
@@ -32,18 +30,17 @@ def doc_to_markdown(
             page_count=0,
             metadata=meta,
             warnings=warnings,
+            extracted_images=images,
         )
 
-    # 2. Misnamed DOCX saved with .doc extension
     if raw.startswith(b"PK\x03\x04"):
         res = docx_to_markdown(raw, options=opts)
         res.source_path = src_path
         res.warnings.append("Input .doc file is actually a DOCX (OOXML) archive; routed to docx_to_markdown.")
         return res
 
-    # 3. RTF saved with .doc extension
     if head.startswith(b"{\\rtf"):
-        md, meta, warnings = parse_rtf_to_markdown(raw)
+        md, meta, warnings, images = parse_rtf_to_markdown(raw, options=opts)
         if opts.normalize_whitespace:
             md = clean_markdown(md)
         return ConvertResult(
@@ -53,12 +50,12 @@ def doc_to_markdown(
             page_count=0,
             metadata=meta,
             warnings=warnings,
+            extracted_images=images,
         )
 
-    # 4. HTML saved with .doc extension
     lower_head = head[:256].lower()
     if b"<html" in lower_head or b"<!doctype html" in lower_head or b"<body" in lower_head:
-        md, meta, warnings = parse_html_doc_to_markdown(raw)
+        md, meta, warnings, images = parse_html_doc_to_markdown(raw)
         if opts.normalize_whitespace:
             md = clean_markdown(md)
         return ConvertResult(
@@ -68,6 +65,7 @@ def doc_to_markdown(
             page_count=0,
             metadata=meta,
             warnings=warnings,
+            extracted_images=images,
         )
 
     raise ValueError("Unrecognized .doc format: expected OLE2 binary, RTF, HTML, or DOCX header.")

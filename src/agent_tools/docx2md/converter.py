@@ -9,6 +9,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
+from ..images import ImageCollector
 from ..common import (
     ConvertOptions,
     ConvertResult,
@@ -23,12 +24,14 @@ _A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
 _PIC_NS = "http://schemas.openxmlformats.org/drawingml/2006/picture"
 _WP_NS = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
 _DC_NS = "http://purl.org/dc/elements/1.1/"
+_V_NS = "urn:schemas-microsoft-com:vml"
 
 W = f"{{{_W_NS}}}"
 R = f"{{{_R_NS}}}"
 A = f"{{{_A_NS}}}"
 WP = f"{{{_WP_NS}}}"
 DC = f"{{{_DC_NS}}}"
+V = f"{{{_V_NS}}}"
 
 _MONO_FONTS = frozenset(
     {
@@ -76,7 +79,7 @@ class _DocxContext:
         self.footnotes: dict[str, str] = {}
         self.endnotes: dict[str, str] = {}
         self.list_counters: dict[tuple[str, int], int] = {}
-        self.extracted_images: list[str] = []
+        self.image_collector = ImageCollector(options, prefix='docx_img')
         self.warnings: list[str] = []
         self._load_all()
 
@@ -305,36 +308,43 @@ class _DocxContext:
         is_ordered = nfmt not in ("bullet", "none", "")
         return num_id, ilvl, is_ordered
 
+    def _extract_rel_image(self, rel_id: str | None, alt: str = "") -> str:
+        if not rel_id or rel_id not in self.rels:
+            return ""
+        target, _mode = self.rels[rel_id]
+        zip_member = target.lstrip("/")
+        if not zip_member.startswith("word/"):
+            zip_member = f"word/{zip_member}"
+        try:
+            img_bytes = self.zf.read(zip_member)
+        except KeyError:
+            return f"![{alt or Path(zip_member).name}]({zip_member})"
+        return self.image_collector.add_image(
+            img_bytes,
+            alt=alt,
+            preferred_name=Path(zip_member).name,
+        )
+
     def _extract_drawing(self, elem: ET.Element) -> str:
-        """Extract image reference or save image file if extract_images is enabled."""
+        """Extract DrawingML image reference or save image file + optional VLM caption."""
         blip = elem.find(f".//{A}blip")
         if blip is None:
             return ""
         embed_id = blip.attrib.get(f"{R}embed") or blip.attrib.get(f"{R}link")
-        if not embed_id or embed_id not in self.rels:
-            return ""
-        target, _mode = self.rels[embed_id]
         doc_pr = elem.find(f".//{WP}docPr")
         alt = ""
         if doc_pr is not None:
             alt = (doc_pr.attrib.get("descr") or doc_pr.attrib.get("name") or "").strip()
+        return self._extract_rel_image(embed_id, alt=alt)
 
-        zip_member = target.lstrip("/")
-        if not zip_member.startswith("word/"):
-            zip_member = f"word/{zip_member}"
-
-        if self.options.extract_images and self.options.image_output_dir:
-            out_dir = Path(self.options.image_output_dir)
-            out_dir.mkdir(parents=True, exist_ok=True)
-            img_name = Path(zip_member).name
-            out_path = out_dir / img_name
-            try:
-                out_path.write_bytes(self.zf.read(zip_member))
-                self.extracted_images.append(str(out_path))
-                return f"![{alt or img_name}]({out_path.name})"
-            except KeyError:
-                pass
-        return f"![{alt or Path(zip_member).name}]({zip_member})"
+    def _extract_pict(self, elem: ET.Element) -> str:
+        """Extract legacy VML <w:pict><v:imagedata> images."""
+        imagedata = elem.find(f".//{V}imagedata")
+        if imagedata is None:
+            return ""
+        rel_id = imagedata.attrib.get(f"{R}id") or imagedata.attrib.get("id")
+        alt = imagedata.attrib.get("{urn:schemas-microsoft-com:office:office}title", "")
+        return self._extract_rel_image(rel_id, alt=alt)
 
     def _render_run(self, r: ET.Element, suppress_format: bool = False) -> str:
         rpr = r.find(f"{W}rPr")
@@ -363,6 +373,10 @@ class _DocxContext:
                 parts.append("\n")
             elif tag == f"{W}drawing":
                 img_md = self._extract_drawing(child)
+                if img_md:
+                    parts.append(img_md)
+            elif tag == f"{W}pict":
+                img_md = self._extract_pict(child)
                 if img_md:
                     parts.append(img_md)
             elif tag == f"{W}footnoteReference":
@@ -641,5 +655,5 @@ def docx_to_markdown(
             page_count=0,
             metadata=ctx.get_metadata(),
             warnings=ctx.warnings,
-            extracted_images=ctx.extracted_images,
+            extracted_images=ctx.image_collector.saved_paths,
         )

@@ -1,4 +1,4 @@
-"""Pure-Python PDF content stream interpreter and layout-to-Markdown engine."""
+"""Pure-Python PDF content stream interpreter, image extractor, and layout-to-Markdown engine."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..common import format_markdown_table, is_cjk_char, smart_join_text
+from ..images import ImageCollector, cmyk_to_rgb, encode_png
 from .cmap import FontDecoder
 from .lexer import PdfDocument, PdfName, PdfParser, PdfStream
 
@@ -17,7 +18,6 @@ _IDENTITY: Matrix = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
 
 
 def _mat_mul(m1: Matrix, m2: Matrix) -> Matrix:
-    """Multiply two 2D affine PDF matrices (row-vector convention: [x y 1] * M)."""
     a1, b1, c1, d1, e1, f1 = m1
     a2, b2, c2, d2, e2, f2 = m2
     return (
@@ -31,7 +31,6 @@ def _mat_mul(m1: Matrix, m2: Matrix) -> Matrix:
 
 
 def _estimate_text_width(text: str, eff_size: float, horiz_scale: float = 1.0) -> float:
-    """Estimate rendered width of a Unicode string in PDF user-space points."""
     w = 0.0
     for ch in text:
         if is_cjk_char(ch):
@@ -59,6 +58,13 @@ class TextSpan:
 
 
 @dataclass
+class ImageAnchor:
+    y: float
+    x: float
+    markdown: str
+
+
+@dataclass
 class VisualLine:
     y: float
     x: float
@@ -70,7 +76,6 @@ class VisualLine:
 
 
 def _parse_content_tokens(stream_bytes: bytes) -> list[Any]:
-    """Tokenize a PDF content stream into operands and operator strings."""
     parser = PdfParser(stream_bytes, 0)
     tokens: list[Any] = []
     n = parser.n
@@ -78,7 +83,6 @@ def _parse_content_tokens(stream_bytes: bytes) -> list[Any]:
         parser.skip_ws_and_comments()
         if parser.pos >= n:
             break
-        # Handle inline images BI ... ID ... EI gracefully
         if (
             stream_bytes[parser.pos : parser.pos + 2] == b"BI"
             and (parser.pos + 2 >= n or stream_bytes[parser.pos + 2] in b" \t\r\n/")
@@ -104,11 +108,110 @@ def _build_font_map(doc: PdfDocument, resources: dict[str, Any]) -> dict[str, Fo
     return fonts
 
 
-def extract_page_spans(
+def _extract_pdf_image_bytes(doc: PdfDocument, xobj: PdfStream) -> tuple[bytes, str, str] | None:
+    """Extract a PDF Image XObject as valid JPEG, JP2, or PNG bytes using stdlib only."""
+    d = xobj.dictionary
+    width = doc.resolve(d.get("Width"))
+    height = doc.resolve(d.get("Height"))
+    if not isinstance(width, int) or not isinstance(height, int) or width <= 0 or height <= 0:
+        return None
+    # Skip tiny 1x1 spacer/mask artifacts
+    if width <= 2 and height <= 2:
+        return None
+
+    flt = doc.resolve(d.get("Filter"))
+    if isinstance(flt, PdfName):
+        filters = [flt.value]
+    elif isinstance(flt, list):
+        filters = [f.value if isinstance(f, PdfName) else str(f) for f in flt]
+    else:
+        filters = []
+
+    if filters and filters[-1] in ("DCTDecode", "DCT"):
+        return xobj.raw_data, ".jpg", "image/jpeg"
+    if filters and filters[-1] == "JPXDecode":
+        return xobj.raw_data, ".jp2", "image/jp2"
+    if any(f in ("CCITTFaxDecode", "JBIG2Decode") for f in filters):
+        return None
+
+    bpc = int(doc.resolve(d.get("BitsPerComponent")) or 8)
+    if bpc != 8:
+        return None
+
+    raw = xobj.get_data(doc)
+    if not raw:
+        return None
+
+    cs = doc.resolve(d.get("ColorSpace"))
+    cs_name = ""
+    if isinstance(cs, PdfName):
+        cs_name = cs.value
+    elif isinstance(cs, list) and cs:
+        first = doc.resolve(cs[0])
+        cs_name = first.value if isinstance(first, PdfName) else str(first)
+
+    # Resolve ICCBased component count
+    if cs_name == "ICCBased" and isinstance(cs, list) and len(cs) >= 2:
+        icc_stm = doc.resolve(cs[1])
+        if isinstance(icc_stm, PdfStream):
+            n_comp = int(doc.resolve(icc_stm.dictionary.get("N")) or 3)
+            cs_name = {1: "DeviceGray", 3: "DeviceRGB", 4: "DeviceCMYK"}.get(n_comp, "DeviceRGB")
+
+    # Resolve Indexed palette to RGB
+    if cs_name == "Indexed" and isinstance(cs, list) and len(cs) >= 4:
+        lookup = doc.resolve(cs[3])
+        pal = lookup.get_data(doc) if isinstance(lookup, PdfStream) else (lookup if isinstance(lookup, bytes) else b"")
+        if pal:
+            rgb = bytearray(width * height * 3)
+            limit = min(len(raw), width * height)
+            for i in range(limit):
+                idx = raw[i] * 3
+                if idx + 3 <= len(pal):
+                    rgb[i * 3 : i * 3 + 3] = pal[idx : idx + 3]
+            raw = bytes(rgb)
+            cs_name = "DeviceRGB"
+
+    if cs_name == "DeviceCMYK":
+        raw = cmyk_to_rgb(raw)
+        cs_name = "DeviceRGB"
+
+    color_type = 0 if cs_name == "DeviceGray" else 2
+
+    # Merge optional /SMask (alpha channel) if same dimensions
+    smask = doc.resolve(d.get("SMask"))
+    if isinstance(smask, PdfStream):
+        sw = doc.resolve(smask.dictionary.get("Width"))
+        sh = doc.resolve(smask.dictionary.get("Height"))
+        if sw == width and sh == height:
+            alpha = smask.get_data(doc)
+            if len(alpha) >= width * height:
+                if color_type == 2 and len(raw) >= width * height * 3:
+                    rgba = bytearray(width * height * 4)
+                    for i in range(width * height):
+                        rgba[i * 4 : i * 4 + 3] = raw[i * 3 : i * 3 + 3]
+                        rgba[i * 4 + 3] = alpha[i]
+                    raw = bytes(rgba)
+                    color_type = 6
+                elif color_type == 0 and len(raw) >= width * height:
+                    ga = bytearray(width * height * 2)
+                    for i in range(width * height):
+                        ga[i * 2] = raw[i]
+                        ga[i * 2 + 1] = alpha[i]
+                    raw = bytes(ga)
+                    color_type = 4
+
+    png_bytes = encode_png(raw, width, height, color_type=color_type, bit_depth=8)
+    return png_bytes, ".png", "image/png"
+
+
+def extract_page_elements(
     doc: PdfDocument,
     page_dict: dict[str, Any],
-) -> tuple[list[TextSpan], int]:
-    """Extract positioned TextSpans and image count from a single PDF page."""
+    *,
+    page_num: int = 1,
+    image_collector: ImageCollector | None = None,
+) -> tuple[list[TextSpan], list[ImageAnchor], int]:
+    """Extract positioned TextSpans, ImageAnchors, and raw image count from a single PDF page."""
     resources = page_dict.get("_inherited_resources") or {}
     own_res = doc.resolve(page_dict.get("Resources"))
     if isinstance(own_res, dict):
@@ -125,6 +228,7 @@ def extract_page_spans(
                 streams.append(stm.get_data(doc))
 
     spans: list[TextSpan] = []
+    images: list[ImageAnchor] = []
     image_count = 0
     raw_content = b"\n".join(streams)
 
@@ -148,7 +252,6 @@ def extract_page_spans(
         font_size = 12.0
         horiz_scale = 1.0
         current_font: FontDecoder | None = None
-
         operands: list[Any] = []
 
         def emit_decoded(decoded: str, extra_shift: float = 0.0) -> None:
@@ -246,8 +349,6 @@ def extract_page_spans(
             elif op == "TJ" and in_text and operands:
                 arr = operands[-1]
                 if isinstance(arr, list):
-                    # Combine tight kerning runs into a single span anchored at true PDF x,y;
-                    # split into a new span only on large column-like jumps (shift > 1.5 * font_size).
                     buf_parts: list[str] = []
                     extra_shift = 0.0
                     for item in arr:
@@ -276,6 +377,20 @@ def extract_page_spans(
                     sub_name = sub.value if isinstance(sub, PdfName) else str(sub or "")
                     if sub_name == "Image":
                         image_count += 1
+                        if image_collector is not None:
+                            extracted = _extract_pdf_image_bytes(doc, xobj)
+                            if extracted is not None:
+                                img_bytes, ext, mime = extracted
+                                img_md = image_collector.add_image(
+                                    img_bytes,
+                                    ext=ext,
+                                    mime=mime,
+                                    alt=f"page_{page_num}_image_{image_count}",
+                                )
+                                if img_md:
+                                    # Top y of image box in PDF coords is ctm[5] + ctm[3] (or ctm[5] if flipped)
+                                    img_y = max(ctm[5], ctm[5] + ctm[3])
+                                    images.append(ImageAnchor(y=img_y, x=ctm[4], markdown=img_md))
                     elif sub_name == "Form":
                         form_res = doc.resolve(xobj.dictionary.get("Resources"))
                         merged = {**res, **(form_res if isinstance(form_res, dict) else {})}
@@ -292,11 +407,19 @@ def extract_page_spans(
             operands.clear()
 
     run_stream(raw_content, resources, _IDENTITY, 0)
-    return spans, image_count
+    return spans, images, image_count
+
+
+def extract_page_spans(
+    doc: PdfDocument,
+    page_dict: dict[str, Any],
+) -> tuple[list[TextSpan], int]:
+    """Backward-compatible wrapper returning only (spans, image_count)."""
+    spans, _imgs, count = extract_page_elements(doc, page_dict)
+    return spans, count
 
 
 def group_spans_into_lines(spans: list[TextSpan]) -> list[VisualLine]:
-    """Group positioned text spans into top-to-bottom visual lines."""
     clean_spans = [s for s in spans if s.text]
     if not clean_spans:
         return []
@@ -356,7 +479,6 @@ def group_spans_into_lines(spans: list[TextSpan]) -> list[VisualLine]:
 
 
 def _split_line_into_cells(line: VisualLine) -> list[tuple[float, str]]:
-    """Split a VisualLine into column cells when spans have wide horizontal gaps."""
     if len(line.spans) < 2:
         return [(line.x, line.text)]
     cells: list[tuple[float, str]] = []
@@ -382,7 +504,6 @@ def _split_line_into_cells(line: VisualLine) -> list[tuple[float, str]]:
 
 
 def _detect_table_block(lines: list[VisualLine], start_idx: int) -> tuple[str | None, int]:
-    """Detect consecutive multi-column aligned lines and convert them into a Markdown table."""
     first_cells = _split_line_into_cells(lines[start_idx])
     if len(first_cells) < 2:
         return None, start_idx
@@ -430,11 +551,12 @@ _ORDERED_RE = re.compile(r"^(\d+)[.)、]\s+(.*)$")
 def render_pages_to_markdown(
     pages_lines: list[list[VisualLine]],
     *,
+    pages_images: list[list[ImageAnchor]] | None = None,
     include_page_breaks: bool = False,
     strip_headers_footers: bool = True,
     preserve_tables: bool = True,
 ) -> str:
-    """Convert extracted VisualLines across all pages into structured Markdown."""
+    """Convert extracted VisualLines and ImageAnchors across all pages into structured Markdown."""
     all_sizes = [ln.font_size for page in pages_lines for ln in page if len(ln.text) >= 4]
     body_size = statistics.median(all_sizes) if all_sizes else 12.0
 
@@ -458,7 +580,7 @@ def render_pages_to_markdown(
                 repeated_hf.add(k)
 
     page_outputs: list[str] = []
-    for plines in pages_lines:
+    for p_idx, plines in enumerate(pages_lines):
         if repeated_hf and plines:
             filtered = []
             for i, ln in enumerate(plines):
@@ -470,8 +592,10 @@ def render_pages_to_markdown(
                 filtered.append(ln)
             plines = filtered
 
-        blocks: list[str] = []
+        # Collect (y_pos, markdown_block) tuples so images interleave in reading order
+        positioned_blocks: list[tuple[float, str]] = []
         para_buf: list[str] = []
+        para_y: float = 0.0
         prev_line: VisualLine | None = None
 
         def flush_para() -> None:
@@ -479,24 +603,22 @@ def render_pages_to_markdown(
                 merged = ""
                 for piece in para_buf:
                     merged = smart_join_text(merged, piece)
-                blocks.append(merged)
+                positioned_blocks.append((para_y, merged))
                 para_buf.clear()
 
         i = 0
         while i < len(plines):
             ln = plines[i]
 
-            # 1. Try table detection
             if preserve_tables:
                 table_md, next_i = _detect_table_block(plines, i)
                 if table_md is not None:
                     flush_para()
-                    blocks.append(table_md)
+                    positioned_blocks.append((ln.y, table_md))
                     prev_line = None
                     i = next_i
                     continue
 
-            # 2. Detect headings via relative font size
             ratio = ln.font_size / max(body_size, 1.0)
             is_short = len(ln.text) <= 120
             heading_level = 0
@@ -510,16 +632,15 @@ def render_pages_to_markdown(
 
             if heading_level > 0:
                 flush_para()
-                blocks.append(f"{'#' * heading_level} {ln.text}")
+                positioned_blocks.append((ln.y, f"{'#' * heading_level} {ln.text}"))
                 prev_line = None
                 i += 1
                 continue
 
-            # 3. Detect bullet / numbered lists
             bm = _BULLET_RE.match(ln.text)
             if bm:
                 flush_para()
-                blocks.append(f"- {bm.group(1).strip()}")
+                positioned_blocks.append((ln.y, f"- {bm.group(1).strip()}"))
                 prev_line = ln
                 i += 1
                 continue
@@ -527,21 +648,31 @@ def render_pages_to_markdown(
             om = _ORDERED_RE.match(ln.text)
             if om:
                 flush_para()
-                blocks.append(f"{om.group(1)}. {om.group(2).strip()}")
+                positioned_blocks.append((ln.y, f"{om.group(1)}. {om.group(2).strip()}"))
                 prev_line = ln
                 i += 1
                 continue
 
-            # 4. Paragraph continuation vs new paragraph
             if prev_line is not None:
                 vgap = prev_line.y - ln.y
                 if vgap > prev_line.font_size * 1.75:
                     flush_para()
+            if not para_buf:
+                para_y = ln.y
             para_buf.append(ln.text)
             prev_line = ln
             i += 1
 
         flush_para()
+
+        # Interleave extracted images at their vertical position on the page
+        p_imgs = pages_images[p_idx] if pages_images and p_idx < len(pages_images) else []
+        for img in p_imgs:
+            positioned_blocks.append((img.y, img.markdown))
+
+        # Stable sort top-to-bottom (higher y first)
+        positioned_blocks.sort(key=lambda pair: -pair[0])
+        blocks = [blk for _, blk in positioned_blocks if blk]
         if blocks:
             page_outputs.append("\n\n".join(blocks))
 

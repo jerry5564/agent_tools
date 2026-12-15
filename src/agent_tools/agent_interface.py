@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from .common import ConvertOptions
+from .common import ConvertOptions, ImageCaptioner
 from .doc2md import doc_to_markdown
 from .docx2md import docx_to_markdown
 from .pdf2md import pdf_to_markdown
@@ -23,6 +23,15 @@ def get_tool_schemas() -> list[dict[str, Any]]:
             "description": "Whether to reconstruct tables as GitHub-Flavored Markdown tables.",
             "default": True,
         },
+        "extract_images": {
+            "type": "boolean",
+            "description": "Whether to extract embedded images (PNG/JPEG) to image_output_dir.",
+            "default": False,
+        },
+        "image_output_dir": {
+            "type": "string",
+            "description": "Directory to save extracted images when extract_images is true.",
+        },
     }
 
     return [
@@ -31,8 +40,9 @@ def get_tool_schemas() -> list[dict[str, Any]]:
             "function": {
                 "name": "pdf_to_markdown",
                 "description": (
-                    "Convert a PDF file to structured Markdown using a pure-Python zero-dependency parser. "
-                    "Returns markdown text, page_count, metadata, and warnings (e.g. if scanned pages need OCR)."
+                    "Convert a PDF file to structured Markdown (text, tables, and embedded images) "
+                    "using a pure-Python zero-dependency parser. Returns markdown, page_count, metadata, "
+                    "extracted_images, and warnings (e.g. if scanned pages need OCR)."
                 ),
                 "parameters": {
                     "type": "object",
@@ -63,22 +73,11 @@ def get_tool_schemas() -> list[dict[str, Any]]:
                 "name": "docx_to_markdown",
                 "description": (
                     "Convert a Microsoft Word (.docx) file to structured Markdown preserving headings, "
-                    "lists, tables (including merged cells), hyperlinks, footnotes, and inline styles."
+                    "lists, tables (including merged cells), hyperlinks, footnotes, inline styles, and embedded images."
                 ),
                 "parameters": {
                     "type": "object",
-                    "properties": {
-                        **common_props,
-                        "extract_images": {
-                            "type": "boolean",
-                            "description": "Extract embedded images to image_output_dir.",
-                            "default": False,
-                        },
-                        "image_output_dir": {
-                            "type": "string",
-                            "description": "Directory to save extracted images when extract_images is true.",
-                        },
-                    },
+                    "properties": common_props,
                     "required": ["file_path"],
                 },
             },
@@ -89,7 +88,7 @@ def get_tool_schemas() -> list[dict[str, Any]]:
                 "name": "doc_to_markdown",
                 "description": (
                     "Convert a legacy Microsoft Word (.doc) binary file (OLE2 MS-DOC, plus RTF/HTML/DOCX fallback) "
-                    "to structured Markdown with zero external dependencies."
+                    "to structured Markdown including tables and embedded PNG/JPEG images with zero external dependencies."
                 ),
                 "parameters": {
                     "type": "object",
@@ -101,7 +100,12 @@ def get_tool_schemas() -> list[dict[str, Any]]:
     ]
 
 
-def dispatch_tool_call(tool_name: str, arguments: dict[str, Any] | str) -> dict[str, Any]:
+def dispatch_tool_call(
+    tool_name: str,
+    arguments: dict[str, Any] | str,
+    *,
+    image_captioner: ImageCaptioner | None = None,
+) -> dict[str, Any]:
     """Execute a tool call by name and return a JSON-serializable result dictionary."""
     if isinstance(arguments, str):
         args = json.loads(arguments)
@@ -115,6 +119,7 @@ def dispatch_tool_call(tool_name: str, arguments: dict[str, Any] | str) -> dict[
     options = ConvertOptions(
         extract_images=bool(args.get("extract_images", False)),
         image_output_dir=args.get("image_output_dir"),
+        image_captioner=image_captioner,
         include_page_breaks=bool(args.get("include_page_breaks", False)),
         strip_headers_footers=bool(args.get("strip_headers_footers", True)),
         max_pages=args.get("max_pages"),

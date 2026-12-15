@@ -5,7 +5,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
+
+ImageCaptioner = Callable[[bytes, str], str]
 
 
 @dataclass
@@ -14,6 +16,7 @@ class ConvertOptions:
 
     extract_images: bool = False
     image_output_dir: str | Path | None = None
+    image_captioner: ImageCaptioner | None = None
     include_page_breaks: bool = False
     strip_headers_footers: bool = True
     max_pages: int | None = None
@@ -69,7 +72,6 @@ def smart_join_text(left: str, right: str) -> str:
         return left
     if left[-1].isspace() or right[0].isspace():
         return left + right
-    # Avoid breaking hyphenated English words across lines
     if left.endswith("-") and len(left) >= 2 and left[-2].isalpha() and right[0].isalpha():
         return left[:-1] + right
     if is_cjk_char(left[-1]) or is_cjk_char(right[0]):
@@ -119,7 +121,6 @@ def format_markdown_table(rows: list[list[str]]) -> str:
 def clean_markdown(text: str) -> str:
     """Normalize line endings, trailing spaces, and excessive blank lines."""
     text = text.replace("\r\n", "\n").replace("\r", "\n")
-    # Remove invisible control chars except tab and newline
     text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", text)
     lines = [line.rstrip() for line in text.split("\n")]
     cleaned = "\n".join(lines)

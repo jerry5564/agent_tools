@@ -5,7 +5,13 @@ from __future__ import annotations
 from pathlib import Path
 
 from ..common import ConvertOptions, ConvertResult, clean_markdown, read_input_bytes
-from .layout import extract_page_spans, group_spans_into_lines, render_pages_to_markdown
+from ..images import ImageCollector
+from .layout import (
+    ImageAnchor,
+    extract_page_elements,
+    group_spans_into_lines,
+    render_pages_to_markdown,
+)
 from .lexer import PdfDocument
 
 
@@ -32,12 +38,21 @@ def pdf_to_markdown(
     if opts.max_pages is not None and opts.max_pages > 0:
         pages = pages[: opts.max_pages]
 
+    collector = ImageCollector(opts, prefix="pdf_img")
     pages_lines = []
+    pages_images: list[list[ImageAnchor]] = []
     scanned_pages: list[int] = []
+
     for idx, page in enumerate(pages, start=1):
-        spans, img_count = extract_page_spans(doc, page)
+        spans, imgs, img_count = extract_page_elements(
+            doc,
+            page,
+            page_num=idx,
+            image_collector=collector,
+        )
         lines = group_spans_into_lines(spans)
         pages_lines.append(lines)
+        pages_images.append(imgs)
         if not lines and img_count > 0:
             scanned_pages.append(idx)
 
@@ -48,6 +63,7 @@ def pdf_to_markdown(
 
     md = render_pages_to_markdown(
         pages_lines,
+        pages_images=pages_images,
         include_page_breaks=opts.include_page_breaks,
         strip_headers_footers=opts.strip_headers_footers,
         preserve_tables=opts.preserve_tables,
@@ -62,4 +78,5 @@ def pdf_to_markdown(
         page_count=len(pages),
         metadata=doc.get_metadata(),
         warnings=warnings,
+        extracted_images=collector.saved_paths,
     )
